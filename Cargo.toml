@@ -1,0 +1,13 @@
+[package]
+name = "pslsvt-snd"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+default-run = "pslsvt-snd"
+
+[dependencies]
+eframe = { version = "=0.37.0", default-features = false, features = ["wgpu", "x11", "wayland", "accesskit"] }
+symphonia = { version = "=0.6.1", features = ["mp3", "aac", "isomp4", "alac"] }
+
+[lints.rust]
+unsafe_code = "forbid"

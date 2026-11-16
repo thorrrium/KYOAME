@@ -1,0 +1,630 @@
+PSLSVT · music_01 // ЗВУК
+PSLSVT//
+SND
+ПОИСК ПО ЗАГРУЖЕННОМУ…
+--:--:--
+⚙ НАСТРОЙКИ
+БИБЛИОТЕКА
+ГЛАВНАЯ
+сводка · треки
+ЗАГРУЖЕННОЕ
+0 файлов
+КАССЕТЫ
+полка пуста
+ЭФИР 94.7
+нерегулярный сигнал
+ИСТОЧНИК
++ ДОБАВИТЬ
+файлы с устройства
+СЕЙЧАС ЗВУЧИТ · NOW PLAYING
+ФАЙЛ
+—
+ВЕС
+—
+БИТРЕЙТ
+—
+(´-`).｡oO
+IDLE · ПОКОЙ — эфир пуст, жду файлы
+◀◀
+▶
+■
+▶▶
+MUTE
+ЭКВАЛАЙЗЕР
+ВИЗУАЛИЗАТОР ·
+DEMO · СИНТЕЗ
+БАРЫ
+ГЛИФЫ
+ШАГ
+ФОН-ЭКВАЛАЙЗЕР
+ТРЕКИ ·
+0
+№
+ИМЯ
+ВЕС
+ДЛИТ
+ПЕРЕТАЩИ АУДИО СЮДА
+ИЛИ ВЫБЕРИ ФАЙЛЫ
+ОЧЕРЕДЬ ·
+0
+пусто — добавь файлы
+ЭФИР
+94.7
+нерегулярный сигнал
+—
+ПОСЛЕСВЕТ // ЗВУК · ЖДУ ФАЙЛЫ
+00:00 / --:--
+---- KBPS · DEMO
+◀◀
+▶
+▶▶
+перемешивание
+SHUF
+повтор плейлиста
+REP
+VOL
+ЭКВАЛАЙЗЕР · 10 ПОЛОС
+ON
+✕
+ПРЕСЕТЫ
+VOL 62%
+L
+R
+ОПТИКА · НАСТРОЙКИ
+✕
+ЭЛТ-ТРУБКА · CRT
+—
+ОСАДКИ · ДОЖДЬ
+СМЕШАННЫЙ
+КАНА
+КАНДЗИ
+ЛАТИНИЦА
+ВИЗУАЛИЗАТОР · CAVA
+62%
+use strict
+ELECTRIC
+電
+#3c46eb
+#39c5bb
+MIKU
+初
+#39c5bb
+#f472b6
+PHOSPHOR
+蛍
+#78e878
+#9fe8c0
+CINNABAR
+朱
+#c22b1e
+#784e42
+VIOLET
+菫
+#e14fa0
+#9aa6b8
+AMBER
+琥珀
+#ffb000
+#cde0a0
+PAPER
+紙
+#3c42dc
+#14968e
+INK9X
+温故
+#2a2aa0
+#0a6e60
+UME
+梅
+#ff5c9e
+#b58ce8
+SORA
+宙
+#4d9fff
+#6fe0d2
+KURO
+黒
+#e03030
+#c0c0c8
+SHIRO
+白
+#1f6feb
+#b0431f
+ZVEZDA
+星
+#ff7a45
+#cdc5da
+dots
+aria-pressed
+tearAll
+tearAll
+div
+dot
+--p1
+dots
+keydown
+INPUT
+text
+1234567890-=[
+bgrid
+i
++
+px
+px
+blur(.6px)
+アイウエオカキクケコサシスセソタチツテトナニヌネノ
+信号残響蛍光受信待機周波数増幅同調覚書設計図降雨時刻活字明夜光記
+ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789
+한국잔광신호대기중äöüß§/·:
+kana
+kanji
+lat
+ext
+kana
+kanji
+lat
+rainbg
+2d
+[data-mx]
+on
+all
+resize
+--hi
+--warn
+--ac2
+--acc
+px DotGothic16,monospace
+--hi
+glw
+СВЕЧЕНИЕ
+px
+scl
+СКАН-ЛИНИИ
+%
+ab
+АБЕРРАЦИЯ
+px
+fi
+СТАРАЯ ПЛЁНКА
+%
+rs
+СКОРОСТЬ
+rn
+ПЛОТНОСТЬ
+%
+rb
+ЯРКОСТЬ
+%
+rt
+СЛЕД
+rb2
+БЛЮР ДОЖДЯ
+px
+rf
+БЛЮР ФОНА
+px
+eqn
+ПОЛОС
+eqf
+FPS
+eqg
+ГРАВИТАЦИЯ
+eqm
+СГЛАЖИВАНИЕ
+eqv
+ЧУВСТВИТ.
+%
+eqh
+ГЛУБИНА ФОНА
+%
+fg
+input
+range
+none
+div
+vf
+<div class="vft"><div class="vfseg"></div><div class="vfh"></div></div><div class="vfl">${lab}</div><div class="vfv"></div>
+.vft
+.vfseg
+.vfh
+.vfv
+%
+%
+input
+pointerdown
+pointermove
+pointerup
+wheel
+glw
+scl
+ab
+fi
+--glow
+px
+--sc
+--ab
+px
+--filmg
+crr
+glow ${g}px · scan ${(sc/100).toFixed(2)} · ab ${a}px · film ${filmI*100|0}%
+glw
+scl
+ab
+fi
+grn
+2d
+film
+2d
+resize
+rgba(0,0,0,${(filmI*.04*(.4+Math.random())).toFixed(3)})
+rgba(0,0,0,${a})
+rgba(255,248,230,${a*.8})
+rgba(255,250,235,${(.25+.6*Math.random())*filmI})
+rgba(0,0,0,${(.3+.5*Math.random())*filmI})
+rs
+rn
+rb
+rt
+rb2
+blur(${rBlur}px)
+none
+rf
+bgrid
+blur(${rFBlur}px)
+none
+[data-mx]
+0
+tc
+${p2(n.getHours())}:${p2(n.getMinutes())}:${p2(n.getSeconds())}
+(´-`).｡oO
+IDLE · ПОКОЙ — эфир пуст, жду файлы
+(◔_◔)…
+PLAY · ЛИНИЯ — несу звук. не роняю.
+(−_−)
+PAUSE · ПАУЗА — звук держу на весу.
+(¬_¬ )
+ERROR · ЗАМЕЧАНИЕ — файл не читается. я всё записала.
+(｀_´)ゞ
+DONE · ГОТОВО — очередь кончилась. поблагодари.
+(−_−) zzZ
+MUTE · ТИШИНА — звук выключен. слышу мысли.
+stK
+stT
+ttoast
+<div class="tg">${g}</div><div class="tt">SYSTEM ▸ ${h}</div><div class="tb">${q}</div>
+on
+tearAll
+tearAll
+on
+osdc
+2d
+--pan
+--acc
+--line
+--hi
+8px Silkscreen,monospace
+osdv
+%
+osdbox
+on
+osdbox
+on
+auto
+--:--
+:
+ МБ
+ КБ
+ Б
+audio
+metadata
+stN
+trN
+ файлов
+受
+ПРИЁМ · ${n} ФАЙЛ(ОВ)
+принято. очередь пополнена. я считала.
+無
+ПРИЁМ · ПУСТО
+аудио среди этого не было. смотрю внимательнее.
+uplB
+upl
+upl
+dragover
+drop
+dz
+upl
+[data-seek]
+i
+[data-vol]
+f
+rk
+--rot
+deg
+rkv
+VOL
+%
+[data-vol]
+i
+wheel
+rk
+pointerdown
+pointermove
+pointerup
+wheel
+[data-vu]
+i
+err
+файл не открылся. кодек чужой. я записала.
+誤
+ОШИБКА · КОДЕК
+браузер не съел этот формат. попробуй mp3/wav/ogg.
+idle
+эфир пуст. добавь файлы — потом жми.
+覚
+ПЛЕЕР · ПУСТО
+очередь пуста. загрузи файлы с устройства.
+play
+vzs
+LIVE · ЧЕСТНЫЕ ДАННЫЕ
+pbQ
+ KBPS
+----
+ · LIVE
+[data-act=play]
+▮▮
+playing
+peaking
+pause
+vzs
+DEMO · СИНТЕЗ
+[data-act=play]
+▶
+playing
+vzs
+DEMO · СИНТЕЗ
+ok
+灯
+ОЧЕРЕДЬ · КОНЕЦ
+записи кончились. тишина честная.
+err
+誤
+ФАЙЛ · ОШИБКА
+источник не читается. я это учла.
+click
+[data-act]
+play
+stop
+idle
+стоп-кадр. звук ждёт в очереди.
+next
+prev
+mute
+mute
+play
+MUTE
+[data-act=mute]
+playing
+shuffle
+[data-act=shuffle]
+playing
+乱
+ОЧЕРЕДЬ · SHUFFLE
+порядок отменён. беру наугад.
+порядок возвращён. всё по счёту.
+repeat
+[data-act=repeat]
+playing
+環
+ОЧЕРЕДЬ · REPEAT
+плейлист замкнут в кольцо.
+кольцо разомкнуто.
+keydown
+INPUT
+Space
+ArrowUp
+ArrowDown
+m
+ь
+[data-act=mute]
+tbl
+<tr><td colspan="5" class="r" style="cursor:default">
+ничего не найдено — фильтр строгий
+очередь пуста — файлы снизу или перетаскиванием
+</td></tr>
+tr
+on
+<td class="r">${i===cur&&live?'▶':p2(i+1)}</td><td>${t.name}</td><td class="r">${fmtSz(t.size)}</td><td class="r">${t.dur?fmtT(t.dur):'--:--'}</td><td class="r play">${i===cur&&live?'▮▮':''}</td>
+plL
+plN
+<div class="ple empty">пусто — добавь файлы</div>
+div
+ple
+ on
+<span class="n">${p2(i+1)}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${t.name}</span><span class="d">${t.dur?fmtT(t.dur):fmtSz(t.size)}</span>
+sq
+npName
+npSize
+npBr
+ KBPS
+—
+pbT
+ · ПОСЛЕСВЕТ // ЗВУК
+\u00a0\u00a0·\u00a0\u00a0
+--mqd
+s
+canvas
+無
+2d
+#fff
+48px DotGothic16,monospace
+center
+middle
+--acc
+--fg
+--bg
+npC
+npBig
+2d
+npBig
+--dim
+10px Silkscreen,monospace
+COVER · GLYPH 1BIT
+COVER · NONE
+heroviz
+2d
+eqbg
+2d
+resize
+bars
+--warn
+--ac2
+--acc
+px DotGothic16,monospace
+--hi
+--hi
+--hi
+--hi
+--dim
+8px Silkscreen,monospace
+31
+125
+500
+2K
+8K
+16K
+bigG
+2d
+px DotGothic16,monospace
+middle
+--hi
+--acc
+--acc
+--acc
+--hi
+--acc
+--dim
+step
+glyph
+glyph
+[data-seek]
+f
+pbTime
+${fmtT(audio.currentTime)} / ${fmtT(dur)}
+[data-vu]
+f
+hot
+31
+62
+125
+250
+500
+1K
+2K
+4K
+8K
+16K
+FLAT
+РОК
+ПОП
+ДЖАЗ
+КЛАСС
+БАСС
+ПОСЛЕСВЕТ
+fads
+div
+fd
+<div class="fv" id="fv${i}">0</div><div class="ft"><div class="z"></div><div class="fh"></div></div><div class="fl">${f}</div>
+.ft
+.fh
+%
+fv
++
+pointerdown
+pointermove
+pointerup
+pres
+button
+btn mxb
+fads
+.fh
+%
+fv
++
+on
+周
+ЭКВАЛАЙЗЕР · ${nm}
+полосы выставлены. слышно сразу.
+on
+eqOn
+eqOn
+on
+eqOn
+ON
+BYPASS
+周
+ЭКВАЛАЙЗЕР
+цепочка фильтров в сигнале.
+обход. сигнал чистый, как слеза.
+eqB
+eqw
+on
+eqw
+on
+周
+ЭКВАЛАЙЗЕР · ОТКРЫТ
+10 полос, честные фильтры. крути фейдеры.
+eqX
+eqw
+on
+eqw
+eqhDrag
+pointerdown
+button,.x
+pointermove
+auto
+px
+auto
+px
+pointerup
+gear
+setw
+on
+setX
+setw
+on
+eqn
+eqf
+eqg
+eqm
+eqv
+eqh
+[data-vz]
+[data-vz]
+on
+eqbgB
+eqbg
+on
+eqbgB
+on
+振
+ЭКВАЛАЙЗЕР · ФОН
+бары пустил за окна. как в rice-шеллах.
+.ti[data-nav]
+.ti[data-nav]
+on
+main
+files
+mainc
+smooth
+add
+upl
+cass
+覚
+КАССЕТЫ
+полка пуста. цифра не намагничивается.
+fm
+信
+ЭФИР 94.7
+нерегулярный сигнал. ловит дождь, не музыку.
+idle
+electric

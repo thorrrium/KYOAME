@@ -1,0 +1,4 @@
+# Keep the read-only oracle and upstream font assets byte-for-byte.
+reference/music_01.html -text
+assets/fonts/* -text
+assets/fonts/* whitespace=-blank-at-eol

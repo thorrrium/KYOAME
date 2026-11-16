@@ -1,0 +1,40 @@
+mod spikes;
+mod ui;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    if let Some(argument) = args.next() {
+        if argument == "--font-report" {
+            let report = spikes::fonts::report();
+            std::fs::create_dir_all("reports")?;
+            std::fs::write("reports/fonts.md", &report)?;
+            print!("{report}");
+            return Ok(());
+        }
+        if argument == "--scan" {
+            let root = args.next().ok_or("после --scan укажи папку коллекции")?;
+            if !spikes::collection::report(std::path::Path::new(&root))? {
+                return Err(
+                    "проверка коллекции завершилась с ошибками; см. reports/local-collection.md"
+                        .into(),
+                );
+            }
+            return Ok(());
+        }
+        return Err("неизвестный аргумент; доступны --font-report и --scan <папка>".into());
+    }
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([1160.0, 740.0])
+            .with_min_inner_size([640.0, 480.0]),
+        renderer: eframe::Renderer::Wgpu,
+        system_font_fallback: false,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "PSLSVT // SND · СТАДИЯ 0",
+        options,
+        Box::new(|cc| Ok(Box::new(ui::app::Shell::new(cc)?))),
+    )?;
+    Ok(())
+}
