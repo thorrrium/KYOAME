@@ -429,17 +429,26 @@ impl AudioEngine {
             return;
         }
         self.next_device_check = Instant::now() + Duration::from_secs(2);
+        let host = cpal::default_host();
+        // The old endpoint can stay active when Windows chooses another default.
+        let default_changed = self.requested_device.is_none()
+            && host
+                .default_output_device()
+                .is_some_and(|device| device.id().is_ok_and(|id| id != self.device_id));
         let absent = error & DEVICE_UNAVAILABLE != 0
-            || output_devices(&cpal::default_host()).is_ok_and(|mut devices| {
+            || output_devices(&host).is_ok_and(|mut devices| {
                 !devices.any(|device| device.id().is_ok_and(|id| id == self.device_id))
             });
         if absent && self.recovery != Some(Recovery::Lost) {
             self.requested_device = None;
             self.recovery = Some(Recovery::Lost);
+            if let Err(error) = self.command(PlayerCommand::Pause) {
+                eprintln!("Не удалось остановить звук при потере выхода: {error}");
+            }
             self.outbox
                 .push_back(PlayerEvent::DeviceLost(self.output.device.clone()));
         }
-        if error != 0 {
+        if error != 0 || default_changed {
             self.recovery.get_or_insert(Recovery::Retry);
         }
         if self.recovery.is_some() {

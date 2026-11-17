@@ -244,6 +244,7 @@ impl Player {
                     self.notify(error);
                 }
                 PlayerEvent::DeviceLost(_) => {
+                    self.playing = false;
                     self.state.device = None;
                     self.dirty = true;
                     self.notify(LOST_TOAST.into());
