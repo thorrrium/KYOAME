@@ -188,8 +188,11 @@ impl Worker {
                     self.play(index.saturating_sub(1), true)?;
                 }
             }
-            PlayerCommand::SetVolume(_) => {
-                return Err("громкость должна передаваться через фасад".into());
+            PlayerCommand::SetVolume(_)
+            | PlayerCommand::SetEqBand(_, _)
+            | PlayerCommand::SetEqEnabled(_)
+            | PlayerCommand::SetEqPreset(_) => {
+                return Err("параметры звука должны передаваться через фасад".into());
             }
         }
         Ok(true)

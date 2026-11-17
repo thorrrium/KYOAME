@@ -13,7 +13,7 @@ use std::{
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use super::{
-    Result,
+    EqPreset, EqState, Result,
     callback::{CAPACITY, Output, Shared},
     worker::{Message, Worker},
 };
@@ -34,6 +34,9 @@ pub enum PlayerCommand {
     Next,
     Prev,
     SetVolume(f32),
+    SetEqBand(usize, f32),
+    SetEqEnabled(bool),
+    SetEqPreset(EqPreset),
     LoadPlaylist(Vec<TrackSource>),
 }
 
@@ -80,6 +83,7 @@ pub struct Diagnostics {
     pub callbacks: u64,
     pub max_callback_frames: u64,
     pub max_device_latency_us: u64,
+    pub clipped_samples: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -184,7 +188,7 @@ impl AudioEngine {
             format,
         };
         let config = supported.config();
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared::new(rate));
         let (producer, consumer) = rtrb::RingBuffer::new(CAPACITY);
         let output = Output::new(consumer, Arc::clone(&shared), rate, channels as usize);
         let stream = match format {
@@ -221,6 +225,15 @@ impl AudioEngine {
 
     pub fn command(&self, command: PlayerCommand) -> Result<()> {
         match command {
+            PlayerCommand::SetEqBand(index, db) => self.shared.eq.set_band(index, db),
+            PlayerCommand::SetEqEnabled(enabled) => {
+                self.shared.eq.enable(enabled);
+                Ok(())
+            }
+            PlayerCommand::SetEqPreset(preset) => {
+                self.shared.eq.preset(preset);
+                Ok(())
+            }
             PlayerCommand::SetVolume(value) => {
                 if !value.is_finite() || !(0.0..=1.0).contains(&value) {
                     return Err("громкость должна быть от 0 до 100 %".into());
@@ -329,6 +342,19 @@ impl AudioEngine {
         SpectrumFrame::default()
     }
 
+    pub fn eq_state(&self) -> EqState {
+        loop {
+            if let Some(state) = self.shared.eq.snapshot() {
+                return state;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    pub fn eq_report() -> Result<String> {
+        super::dsp::validation::report()
+    }
+
     pub fn diagnostics(&self) -> Diagnostics {
         Diagnostics {
             written: self.shared.written.load(Ordering::Acquire),
@@ -339,6 +365,7 @@ impl AudioEngine {
             callbacks: self.shared.callbacks.load(Ordering::Relaxed),
             max_callback_frames: self.shared.max_callback_frames.load(Ordering::Relaxed),
             max_device_latency_us: self.shared.max_device_latency_us.load(Ordering::Relaxed),
+            clipped_samples: self.shared.clipped_samples.load(Ordering::Relaxed),
         }
     }
 

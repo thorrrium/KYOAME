@@ -288,6 +288,27 @@ fn zero_volume_is_silent_from_the_first_output_frame() -> Result<()> {
 }
 
 #[test]
+fn seek_clears_eq_tail_even_when_the_ring_was_already_empty() -> Result<()> {
+    let (mut producer, shared, mut output) = ring();
+    shared.eq.preset(super::EqPreset::Bass);
+    let mut samples = [0.0_f32; 512];
+    for _ in 0..100 {
+        output.fill(&mut samples);
+    }
+    producer.push([1.0, -1.0]).map_err(|e| e.to_string())?;
+    output.fill(&mut samples);
+    let read = shared.read.load(Ordering::Acquire);
+    shared.discard_until.store(read, Ordering::Release);
+    shared.epoch.fetch_add(1, Ordering::AcqRel);
+    for _ in 0..256 {
+        producer.push([0.0; 2]).map_err(|e| e.to_string())?;
+    }
+    output.fill(&mut samples);
+    assert!(samples.iter().all(|s| *s == 0.0));
+    Ok(())
+}
+
+#[test]
 fn device_integer_silence_and_extra_channels_are_correct() {
     let (_, shared, _) = ring();
     let (_, consumer) = rtrb::RingBuffer::new(16);

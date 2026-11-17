@@ -7,7 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pslsvt_snd::audio::{AudioEngine, PlayerCommand, PlayerEvent, TrackSource};
+use pslsvt_snd::audio::{
+    AudioEngine, EQ_FREQUENCIES, EqPreset, PlayerCommand, PlayerEvent, TrackSource,
+};
 
 fn value<T: std::str::FromStr>(arg: Option<OsString>, name: &str) -> Result<T, String> {
     let arg = arg.ok_or_else(|| format!("нет значения {name}"))?;
@@ -43,6 +45,9 @@ pub fn render(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
 
 fn help() {
     println!(
+        "Эквалайзер: eq 3 +6 — третья полоса, +6 дБ; eq — настройки; preset rock; bypass on/off.\nПресеты: flat, rock, pop, jazz, classical, bass, poslesvet.\nПолосы 1–10: 31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000 Гц."
+    );
+    println!(
         "Команды (после каждой нажми Enter):\n  volume 0..100 / громкость 0..100\n  seek 60 / перемотка 60 — перейти на секунду 60\n  seek +5 / seek -5 — вперёд/назад на 5 секунд\n  pause / пауза, resume / продолжить, stop / стоп\n  play 1 — включить первый файл; next / дальше; prev / назад\n  status / позиция — время и счётчики\n  wait 1000 — подождать 1000 мс (для повторяемой проверки)\n  quit / выход — завершить; help / помощь — команды"
     );
 }
@@ -53,6 +58,18 @@ fn status(engine: &mut AudioEngine) {
         "Позиция: {seconds:.3} / {total:.3} с · {:?}",
         engine.diagnostics()
     );
+}
+
+fn eq_status(engine: &AudioEngine) {
+    let state = engine.eq_state();
+    println!(
+        "Эквалайзер: {} · целевой преамп {:.2} дБ",
+        if state.enabled { "ВКЛ" } else { "BYPASS" },
+        if state.enabled { state.preamp_db } else { 0.0 }
+    );
+    for (index, (frequency, gain)) in EQ_FREQUENCIES.iter().zip(state.gains_db).enumerate() {
+        println!("  {} · {frequency:.0} Гц · {gain:+.1} дБ", index + 1);
+    }
 }
 
 fn events(engine: &mut AudioEngine) {
@@ -95,6 +112,47 @@ fn command(engine: &mut AudioEngine, line: &str) -> Result<bool, String> {
         Ok(number)
     };
     let command = match name.to_lowercase().as_str() {
+        "eq" => {
+            let Some(argument) = argument else {
+                eq_status(engine);
+                return Ok(true);
+            };
+            let band = argument
+                .parse::<usize>()
+                .map_err(|_| "номер полосы должен быть целым от 1 до 10")?;
+            let index = band
+                .checked_sub(1)
+                .filter(|i| *i < 10)
+                .ok_or("номер полосы должен быть от 1 до 10")?;
+            let gain = words
+                .next()
+                .ok_or("пример: eq 3 +6")?
+                .parse::<f32>()
+                .map_err(|_| "усиление должно быть числом от −12 до +12 дБ")?;
+            if words.next().is_some() {
+                return Err("пример: eq 3 +6 — без дополнительных аргументов".into());
+            }
+            PlayerCommand::SetEqBand(index, gain)
+        }
+        "preset" | "пресет" => {
+            if words.next().is_some() {
+                return Err("после preset нужно одно название".into());
+            }
+            PlayerCommand::SetEqPreset(
+                EqPreset::parse(argument.ok_or("укажи название пресета")?)
+                    .ok_or("пресеты: flat, rock, pop, jazz, classical, bass, poslesvet")?,
+            )
+        }
+        "bypass" => {
+            if words.next().is_some() {
+                return Err("пример: bypass on или bypass off".into());
+            }
+            PlayerCommand::SetEqEnabled(match argument {
+                Some("on") => false,
+                Some("off") => true,
+                _ => return Err("пример: bypass on или bypass off".into()),
+            })
+        }
         "volume" | "vol" | "громкость" => {
             PlayerCommand::SetVolume((number()? / 100.0) as f32)
         }
@@ -140,7 +198,16 @@ fn command(engine: &mut AudioEngine, line: &str) -> Result<bool, String> {
         "quit" | "exit" | "выход" => return Ok(false),
         _ => return Err("неизвестная команда; введи help".into()),
     };
+    let eq_changed = matches!(
+        command,
+        PlayerCommand::SetEqBand(..)
+            | PlayerCommand::SetEqEnabled(_)
+            | PlayerCommand::SetEqPreset(_)
+    );
     engine.command(command)?;
+    if eq_changed {
+        eq_status(engine);
+    }
     Ok(true)
 }
 

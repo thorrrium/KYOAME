@@ -1,9 +1,11 @@
 mod callback;
 mod decoder;
+mod dsp;
 mod engine;
 mod resample;
 mod worker;
 
+pub use dsp::equalizer::{EqPreset, EqState, FREQUENCIES as EQ_FREQUENCIES};
 pub use engine::{
     AudioEngine, Diagnostics, OutputInfo, PlayerCommand, PlayerEvent, SpectrumFrame, TrackSource,
 };

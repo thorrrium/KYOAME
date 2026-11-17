@@ -5,7 +5,10 @@ use std::sync::{
 
 use rtrb::Consumer;
 
-use super::Frame;
+use super::{
+    Frame,
+    dsp::equalizer::{EqParameters, Equalizer},
+};
 
 pub(super) const CAPACITY: usize = 64_000;
 
@@ -19,6 +22,8 @@ pub(super) struct Shared {
     pub finished: AtomicBool,
     pub shutdown: AtomicBool,
     pub volume: AtomicU32,
+    pub eq: EqParameters,
+    pub clipped_samples: AtomicU64,
     pub underruns: AtomicU64,
     pub discarded: AtomicU64,
     pub callbacks: AtomicU64,
@@ -39,12 +44,23 @@ impl Default for Shared {
             finished: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             volume: AtomicU32::new(0.62_f32.to_bits()),
+            eq: EqParameters::new(48_000),
+            clipped_samples: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             discarded: AtomicU64::new(0),
             callbacks: AtomicU64::new(0),
             max_callback_frames: AtomicU64::new(0),
             max_device_latency_us: AtomicU64::new(0),
             stream_error: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Shared {
+    pub fn new(rate: u32) -> Self {
+        Self {
+            eq: EqParameters::new(rate),
+            ..Self::default()
         }
     }
 }
@@ -56,6 +72,8 @@ pub(super) struct Output {
     gain: f64,
     smoothing: f64,
     channels: usize,
+    equalizer: Equalizer,
+    epoch: u64,
 }
 
 impl Output {
@@ -67,6 +85,8 @@ impl Output {
             gain: 0.0,
             smoothing: 1.0 - (-1.0 / (0.01 * rate as f64)).exp(),
             channels,
+            equalizer: Equalizer::new(rate),
+            epoch: 0,
         }
     }
 
@@ -97,10 +117,17 @@ impl Output {
     fn fill_inner<T: cpal::Sample + cpal::FromSample<f32>>(&mut self, data: &mut [T]) {
         data.fill(T::EQUILIBRIUM);
         let mut discarding = self.discard();
+        let epoch = self.shared.epoch.load(Ordering::Acquire);
+        if epoch != self.epoch || discarding {
+            self.equalizer.clear();
+            self.epoch = epoch;
+        }
         let target = f32::from_bits(self.shared.volume.load(Ordering::Relaxed)) as f64;
         let target_gain = target * target;
         let mut missing = 0;
+        let mut clipped = 0;
         for out in data.chunks_exact_mut(self.channels) {
+            self.equalizer.advance(&self.shared.eq);
             self.gain += self.smoothing * (target_gain - self.gain);
             if (target_gain - self.gain).abs() < 1e-12 {
                 self.gain = target_gain;
@@ -108,6 +135,7 @@ impl Output {
             // Recheck each frame: a seek arriving during this callback cannot leak a full block.
             if self.read < self.shared.discard_until.load(Ordering::Acquire) {
                 discarding |= self.discard();
+                self.equalizer.clear();
             }
             if discarding
                 || self.shared.paused.load(Ordering::Acquire)
@@ -118,8 +146,12 @@ impl Output {
             match self.consumer.pop() {
                 Ok(frame) => {
                     self.read += 1;
-                    let left = (frame[0] as f64 * self.gain).clamp(-1.0, 1.0) as f32;
-                    let right = (frame[1] as f64 * self.gain).clamp(-1.0, 1.0) as f32;
+                    let signal = self.equalizer.process(frame);
+                    let left = signal[0] * self.gain;
+                    let right = signal[1] * self.gain;
+                    clipped += u64::from(left.abs() > 1.0) + u64::from(right.abs() > 1.0);
+                    let left = left.clamp(-1.0, 1.0) as f32;
+                    let right = right.clamp(-1.0, 1.0) as f32;
                     if self.channels == 1 {
                         out[0] = T::from_sample((left + right) * 0.5);
                     } else {
@@ -137,6 +169,9 @@ impl Output {
         }
         self.shared.read.store(self.read, Ordering::Release);
         self.shared.underruns.fetch_add(missing, Ordering::Relaxed);
+        self.shared
+            .clipped_samples
+            .fetch_add(clipped, Ordering::Relaxed);
         self.shared.callbacks.fetch_add(1, Ordering::Relaxed);
         self.shared
             .max_callback_frames

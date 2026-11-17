@@ -5,6 +5,13 @@ mod ui;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     if let Some(argument) = args.next() {
+        if argument == "--eq-report" {
+            let report = pslsvt_snd::audio::AudioEngine::eq_report()?;
+            std::fs::create_dir_all("reports")?;
+            std::fs::write("reports/eq-response.md", &report)?;
+            print!("{report}");
+            return Ok(());
+        }
         if argument == "--play" {
             console::play(args)?;
             return Ok(());
@@ -30,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             return Ok(());
         }
-        return Err("неизвестный аргумент; доступны --play <файлы>, --render <файл> <новый.wav>, --font-report и --scan <папка>".into());
+        return Err("неизвестный аргумент; доступны --play <файлы>, --render <файл> <новый.wav>, --eq-report, --font-report и --scan <папка>".into());
     }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
