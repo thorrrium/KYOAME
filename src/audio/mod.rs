@@ -2,6 +2,7 @@ mod callback;
 mod decoder;
 mod dsp;
 mod engine;
+mod inspect;
 mod resample;
 mod worker;
 

@@ -5,6 +5,15 @@ mod ui;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     if let Some(argument) = args.next() {
+        if argument == "--audio-check" {
+            let path = args.next().ok_or("после --audio-check укажи файл")?;
+            let report =
+                pslsvt_snd::audio::AudioEngine::check_audio_file(std::path::Path::new(&path))?;
+            std::fs::create_dir_all("reports")?;
+            std::fs::write("reports/local-audio-check.md", &report)?;
+            print!("{report}");
+            return Ok(());
+        }
         if argument == "--eq-report" {
             let report = pslsvt_snd::audio::AudioEngine::eq_report()?;
             std::fs::create_dir_all("reports")?;
@@ -37,7 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             return Ok(());
         }
-        return Err("неизвестный аргумент; доступны --play <файлы>, --render <файл> <новый.wav>, --eq-report, --font-report и --scan <папка>".into());
+        return Err("неизвестный аргумент; доступны --play <файлы>, --render <файл> <новый.wav>, --audio-check <файл>, --eq-report, --font-report и --scan <папка>".into());
     }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

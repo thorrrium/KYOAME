@@ -11,6 +11,8 @@ parser = argparse.ArgumentParser()
 parser.add_argument("source")
 parser.add_argument("rendered")
 parser.add_argument("--seek", type=float, default=0.0)
+parser.add_argument("--allow-silent-tail", action="store_true",
+                    help="allow up to 2000 output frames of end padding below 0.000001 amplitude")
 args = parser.parse_args()
 blob = Path(args.rendered).read_bytes()
 assert blob[:4] == b"RIFF" and blob[8:12] == b"WAVE" and blob[36:40] == b"data"
@@ -58,10 +60,14 @@ for frame in range(2400, length // 2 - 2400):
         errors += (actual[frame * 2 + channel] - expected) ** 2
         count += 1
 aligned_rms = math.sqrt(errors / count)
+tail = actual[length:] if len(actual) > len(reference) else reference[length:]
+tail_frames = len(tail) // 2
+tail_peak = max(map(abs, tail), default=0.0)
 result = {"source": Path(args.source).name, "seek_seconds": args.seek, "output_rate": 48000,
           "actual_frames": len(actual) // 2, "ffmpeg_frames": len(reference) // 2,
           "rms_error_vs_ffmpeg": rms_error, "max_error_vs_ffmpeg": maximum_error,
-          "constant_phase_offset_frames": shift, "phase_aligned_rms_error": aligned_rms}
+          "constant_phase_offset_frames": shift, "phase_aligned_rms_error": aligned_rms,
+          "different_tail_frames": tail_frames, "different_tail_peak": tail_peak}
 print(json.dumps(result, indent=2))
-assert abs(len(actual) - len(reference)) <= 2, "duration differs by more than one output frame"
+assert tail_frames <= 1 or (args.allow_silent_tail and tail_frames <= 2000 and tail_peak < 0.000001), "duration differs by more than one output frame; optional silent-padding allowance is bounded and must be explicit"
 assert aligned_rms < 0.001, "pitch or decoded samples differ from independent conversion"

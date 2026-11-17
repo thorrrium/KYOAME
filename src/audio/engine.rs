@@ -145,6 +145,10 @@ where
 }
 
 impl AudioEngine {
+    pub fn check_audio_file(path: &std::path::Path) -> Result<String> {
+        super::inspect::check_file(path)
+    }
+
     /// Offline verification through the same facade, without opening an audio device.
     pub fn render_file(
         input: &std::path::Path,
