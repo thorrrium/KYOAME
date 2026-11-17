@@ -1,9 +1,18 @@
+mod console;
 mod spikes;
 mod ui;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     if let Some(argument) = args.next() {
+        if argument == "--play" {
+            console::play(args)?;
+            return Ok(());
+        }
+        if argument == "--render" {
+            console::render(args)?;
+            return Ok(());
+        }
         if argument == "--font-report" {
             let report = spikes::fonts::report();
             std::fs::create_dir_all("reports")?;
@@ -21,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             return Ok(());
         }
-        return Err("неизвестный аргумент; доступны --font-report и --scan <папка>".into());
+        return Err("неизвестный аргумент; доступны --play <файлы>, --render <файл> <новый.wav>, --font-report и --scan <папка>".into());
     }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

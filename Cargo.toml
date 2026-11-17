@@ -8,6 +8,11 @@ default-run = "pslsvt-snd"
 [dependencies]
 eframe = { version = "=0.37.0", default-features = false, features = ["wgpu", "x11", "wayland", "accesskit"] }
 symphonia = { version = "=0.6.1", features = ["mp3", "aac", "isomp4", "alac"] }
+cpal = "=0.18.2"
+rubato = { version = "=5.1.0", default-features = false }
+audioadapter = "=5.0.0"
+rtrb = "=0.4.1"
+assert_no_alloc = "=1.1.2"
 
 [lints.rust]
 unsafe_code = "forbid"
