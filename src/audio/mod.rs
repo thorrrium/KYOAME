@@ -4,6 +4,8 @@ mod dsp;
 mod engine;
 mod inspect;
 mod resample;
+mod spectrum;
+mod tap;
 mod worker;
 
 pub use dsp::equalizer::{EqPreset, EqState, FREQUENCIES as EQ_FREQUENCIES};
@@ -16,3 +18,6 @@ type Frame = [f32; 2];
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tap_tests;

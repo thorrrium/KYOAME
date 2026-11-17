@@ -13,6 +13,7 @@ rubato = { version = "=5.1.0", default-features = false }
 audioadapter = "=5.0.0"
 rtrb = "=0.4.1"
 assert_no_alloc = "=1.1.2"
+realfft = "=3.5.1"
 
 [lints.rust]
 unsafe_code = "forbid"

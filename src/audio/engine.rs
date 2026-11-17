@@ -59,10 +59,18 @@ pub enum PlayerEvent {
     },
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct SpectrumFrame {
+    /// Forty normalized display heights after attack/gravity.
     pub bands: Vec<f32>,
+    pub peaks: Vec<f32>,
+    /// Linear stereo RMS after EQ/preamp, before volume and output clamp.
     pub rms: f32,
+    /// Normalized VU level; red begins at 0.75.
+    pub vu: f32,
+    pub live: bool,
+    pub sequence: u64,
+    pub error: Option<String>,
 }
 
 #[derive(Debug)]
@@ -84,6 +92,7 @@ pub struct Diagnostics {
     pub max_callback_frames: u64,
     pub max_device_latency_us: u64,
     pub clipped_samples: u64,
+    pub tap_dropped_frames: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -96,6 +105,7 @@ struct Segment {
 }
 
 pub struct AudioEngine {
+    spectrum: super::spectrum::Spectrum,
     stream: Option<cpal::Stream>,
     worker: Option<JoinHandle<()>>,
     commands: Sender<PlayerCommand>,
@@ -194,7 +204,9 @@ impl AudioEngine {
         let config = supported.config();
         let shared = Arc::new(Shared::new(rate));
         let (producer, consumer) = rtrb::RingBuffer::new(CAPACITY);
-        let output = Output::new(consumer, Arc::clone(&shared), rate, channels as usize);
+        let (tap, spectrum) = super::spectrum::Spectrum::new(rate)?;
+        let mut output = Output::new(consumer, Arc::clone(&shared), rate, channels as usize);
+        output.attach_tap(tap);
         let stream = match format {
             cpal::SampleFormat::F32 => build::<f32>(&device, config, output, Arc::clone(&shared)),
             cpal::SampleFormat::F64 => build::<f64>(&device, config, output, Arc::clone(&shared)),
@@ -213,6 +225,7 @@ impl AudioEngine {
             .spawn(move || worker_state.run())
             .map_err(|e| e.to_string())?;
         Ok(Self {
+            spectrum,
             stream: Some(stream),
             worker: Some(worker),
             commands,
@@ -343,7 +356,7 @@ impl AudioEngine {
     }
 
     pub fn spectrum(&self) -> SpectrumFrame {
-        SpectrumFrame::default()
+        self.spectrum.frame()
     }
 
     pub fn eq_state(&self) -> EqState {
@@ -370,6 +383,7 @@ impl AudioEngine {
             max_callback_frames: self.shared.max_callback_frames.load(Ordering::Relaxed),
             max_device_latency_us: self.shared.max_device_latency_us.load(Ordering::Relaxed),
             clipped_samples: self.shared.clipped_samples.load(Ordering::Relaxed),
+            tap_dropped_frames: self.spectrum.dropped(),
         }
     }
 
@@ -377,6 +391,7 @@ impl AudioEngine {
         self.shared.shutdown.store(true, Ordering::Release);
         let joined = self.worker.take().map(|worker| worker.join());
         self.stream.take();
+        self.spectrum.shutdown()?;
         if joined.is_some_and(|result| result.is_err()) {
             return Err("поток декодера завершился аварийно".into());
         }

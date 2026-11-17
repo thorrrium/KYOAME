@@ -74,6 +74,7 @@ pub(super) struct Output {
     channels: usize,
     equalizer: Equalizer,
     epoch: u64,
+    tap: Option<super::tap::Tap>,
 }
 
 impl Output {
@@ -87,6 +88,17 @@ impl Output {
             channels,
             equalizer: Equalizer::new(rate),
             epoch: 0,
+            tap: None,
+        }
+    }
+
+    pub fn attach_tap(&mut self, tap: super::tap::Tap) {
+        self.tap = Some(tap);
+    }
+
+    fn observe(&mut self, frame: Frame, live: bool) {
+        if let Some(tap) = &mut self.tap {
+            tap.push(frame, self.epoch, live);
         }
     }
 
@@ -141,12 +153,14 @@ impl Output {
                 || self.shared.paused.load(Ordering::Acquire)
                 || !self.shared.ready.load(Ordering::Acquire)
             {
+                self.observe([0.0; 2], false);
                 continue;
             }
             match self.consumer.pop() {
                 Ok(frame) => {
                     self.read += 1;
                     let signal = self.equalizer.process(frame);
+                    self.observe([signal[0] as f32, signal[1] as f32], true);
                     let left = signal[0] * self.gain;
                     let right = signal[1] * self.gain;
                     clipped += u64::from(left.abs() > 1.0) + u64::from(right.abs() > 1.0);
@@ -161,6 +175,7 @@ impl Output {
                     // Extra device channels retain digital silence.
                 }
                 Err(_) => {
+                    self.observe([0.0; 2], !self.shared.finished.load(Ordering::Acquire));
                     if !self.shared.finished.load(Ordering::Acquire) {
                         missing += 1;
                     }

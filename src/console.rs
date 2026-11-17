@@ -58,6 +58,13 @@ fn status(engine: &mut AudioEngine) {
         "Позиция: {seconds:.3} / {total:.3} с · {:?}",
         engine.diagnostics()
     );
+    let spectrum = engine.spectrum();
+    println!(
+        "Кадр спектра: {} · RMS {:.6} · пиков: {}",
+        spectrum.sequence,
+        spectrum.rms,
+        spectrum.peaks.len()
+    );
 }
 
 fn eq_status(engine: &AudioEngine) {
@@ -72,7 +79,7 @@ fn eq_status(engine: &AudioEngine) {
     }
 }
 
-fn events(engine: &mut AudioEngine) {
+fn events(engine: &mut AudioEngine, last_spectrum: &mut u64) {
     for event in engine.events() {
         match event {
             PlayerEvent::TrackStarted(index) => println!("Звучит трек {}", index + 1),
@@ -95,9 +102,37 @@ fn events(engine: &mut AudioEngine) {
             PlayerEvent::Stopped => println!("Остановлено"),
         }
     }
+    let frame = engine.spectrum();
+    if frame.sequence != *last_spectrum {
+        *last_spectrum = frame.sequence;
+        if let Some(error) = frame.error {
+            eprintln!("Ошибка спектра: {error}");
+        }
+        let glyphs = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+        let bars: String = frame
+            .bands
+            .iter()
+            .map(|value| glyphs[(value.clamp(0.0, 1.0) * 8.0).round() as usize])
+            .collect();
+        println!(
+            "{} |{bars}| RMS {:.6} · VU {:02}/12{}",
+            if frame.live {
+                "LIVE · ЧЕСТНЫЕ ДАННЫЕ"
+            } else {
+                "DEMO · СИНТЕЗ"
+            },
+            frame.rms,
+            (frame.vu * 12.0).round() as usize,
+            if frame.vu >= 0.75 {
+                " · КРАСНАЯ ЗОНА"
+            } else {
+                ""
+            }
+        );
+    }
 }
 
-fn command(engine: &mut AudioEngine, line: &str) -> Result<bool, String> {
+fn command(engine: &mut AudioEngine, line: &str, last_spectrum: &mut u64) -> Result<bool, String> {
     let mut words = line.split_whitespace();
     let Some(name) = words.next() else {
         return Ok(true);
@@ -190,7 +225,7 @@ fn command(engine: &mut AudioEngine, line: &str) -> Result<bool, String> {
             }
             let end = Instant::now() + Duration::from_secs_f64(milliseconds / 1000.0);
             while Instant::now() < end {
-                events(engine);
+                events(engine, last_spectrum);
                 thread::sleep(Duration::from_millis(10));
             }
             return Ok(true);
@@ -260,10 +295,11 @@ pub fn play(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
             }
         })
         .map_err(|e| e.to_string())?;
+    let mut last_spectrum = 0;
     loop {
-        events(&mut engine);
-        match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(Ok(line)) => match command(&mut engine, &line) {
+        events(&mut engine, &mut last_spectrum);
+        match rx.recv_timeout(Duration::from_millis(5)) {
+            Ok(Ok(line)) => match command(&mut engine, &line, &mut last_spectrum) {
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(error) => eprintln!("Не выполнено: {error}"),
