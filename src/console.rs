@@ -99,6 +99,8 @@ fn events(engine: &mut AudioEngine, last_spectrum: &mut u64) {
             ),
             PlayerEvent::EndOfQueue => println!("Очередь закончилась. Для повтора: play 1"),
             PlayerEvent::TrackError(error) => eprintln!("Ошибка звука: {error}"),
+            PlayerEvent::DeviceChanged(name) => println!("Устройство вывода: {name}"),
+            PlayerEvent::DeviceLost(name) => eprintln!("Устройство пропало: {name}"),
             PlayerEvent::Stopped => println!("Остановлено"),
         }
     }

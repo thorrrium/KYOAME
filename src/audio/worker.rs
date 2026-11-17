@@ -1,5 +1,4 @@
 use std::{
-    path::PathBuf,
     sync::{
         Arc,
         atomic::Ordering,
@@ -14,7 +13,7 @@ use rtrb::Producer;
 use super::{
     Frame, Result,
     callback::{CAPACITY, Shared},
-    engine::{PlayerCommand, PlayerEvent},
+    engine::{PlayerCommand, PlayerEvent, TrackSource},
     resample::FileStream,
 };
 
@@ -27,13 +26,28 @@ pub(super) enum Message {
     Immediate(PlayerEvent),
 }
 
+pub(super) enum Request {
+    Command(PlayerCommand),
+    Cue {
+        track: usize,
+        position: f64,
+        paused: bool,
+    },
+    Snapshot(Sender<PlaybackSnapshot>),
+}
+
+pub(super) struct PlaybackSnapshot {
+    pub playlist: Vec<TrackSource>,
+    pub paused: bool,
+}
+
 pub(super) struct Worker {
     pub producer: Producer<Frame>,
     pub shared: Arc<Shared>,
-    pub commands: Receiver<PlayerCommand>,
+    pub commands: Receiver<Request>,
     pub events: Sender<Message>,
     pub rate: u32,
-    playlist: Vec<PathBuf>,
+    playlist: Vec<TrackSource>,
     current: Option<usize>,
     source: Option<FileStream>,
     pending: Vec<f32>,
@@ -47,7 +61,7 @@ impl Worker {
     pub fn new(
         producer: Producer<Frame>,
         shared: Arc<Shared>,
-        commands: Receiver<PlayerCommand>,
+        commands: Receiver<Request>,
         events: Sender<Message>,
         rate: u32,
     ) -> Self {
@@ -111,6 +125,10 @@ impl Worker {
     }
 
     fn play(&mut self, index: usize, reset: bool) -> Result<()> {
+        self.open_track(index, reset, 0.0, false)
+    }
+
+    fn open_track(&mut self, index: usize, reset: bool, position: f64, paused: bool) -> Result<()> {
         if index >= self.playlist.len() {
             return Err("нет такого номера трека".into());
         }
@@ -119,7 +137,15 @@ impl Worker {
         }
         self.source = None;
         self.current = Some(index);
-        let source = FileStream::open(&self.playlist[index], self.rate)?;
+        let mut source = FileStream::open(&self.playlist[index].path, self.rate)?;
+        if position > 0.0 {
+            let target = if source.total() > 0.0 {
+                position.min(source.total())
+            } else {
+                position
+            };
+            source.seek(target)?;
+        }
         self.send(
             PlayerEvent::SourceInfo {
                 track: index,
@@ -130,8 +156,28 @@ impl Worker {
         )?;
         self.source = Some(source);
         self.announce()?;
-        self.shared.paused.store(false, Ordering::Release);
+        self.shared.paused.store(paused, Ordering::Release);
         Ok(())
+    }
+
+    fn request(&mut self, request: Request) -> Result<bool> {
+        match request {
+            Request::Command(command) => return self.command(command),
+            Request::Cue {
+                track,
+                position,
+                paused,
+            } => {
+                self.open_track(track, true, position, paused)?;
+            }
+            Request::Snapshot(reply) => {
+                let _ = reply.send(PlaybackSnapshot {
+                    playlist: self.playlist.clone(),
+                    paused: self.shared.paused.load(Ordering::Acquire),
+                });
+            }
+        }
+        Ok(true)
     }
 
     fn command(&mut self, command: PlayerCommand) -> Result<bool> {
@@ -141,7 +187,7 @@ impl Worker {
                 self.reset();
                 self.source = None;
                 self.current = None;
-                self.playlist = list.into_iter().map(|s| s.path).collect();
+                self.playlist = list;
                 self.shared.paused.store(true, Ordering::Release);
                 self.send(PlayerEvent::Stopped, true)?;
             }
@@ -189,6 +235,8 @@ impl Worker {
                 }
             }
             PlayerCommand::SetVolume(_)
+            | PlayerCommand::SetOutputDevice(_)
+            | PlayerCommand::SetTrackGain(_)
             | PlayerCommand::SetEqBand(_, _)
             | PlayerCommand::SetEqEnabled(_)
             | PlayerCommand::SetEqPreset(_) => {
@@ -259,7 +307,7 @@ impl Worker {
         while !self.shared.shutdown.load(Ordering::Acquire) {
             loop {
                 match self.commands.try_recv() {
-                    Ok(command) => match self.command(command) {
+                    Ok(request) => match self.request(request) {
                         Ok(true) => {}
                         Ok(false) => return,
                         Err(e) => self.fail(e),
@@ -274,7 +322,7 @@ impl Worker {
             if self.source.is_none() || self.shared.paused.load(Ordering::Acquire) || self.end_sent
             {
                 match self.commands.recv_timeout(Duration::from_millis(10)) {
-                    Ok(command) => match self.command(command) {
+                    Ok(request) => match self.request(request) {
                         Ok(true) => {}
                         Ok(false) => return,
                         Err(e) => self.fail(e),

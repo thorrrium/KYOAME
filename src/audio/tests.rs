@@ -12,7 +12,7 @@ use super::{
     decoder::Source,
     engine::{PlayerCommand, PlayerEvent},
     resample::FileStream,
-    worker::{Message, Worker},
+    worker::{Message, Request, Worker},
 };
 
 fn fixture(rate: u32, channels: u16, seconds: f64, frequency: f64) -> Result<PathBuf> {
@@ -328,11 +328,14 @@ fn worker_seeks_and_stops_while_ring_is_full_and_paused() -> Result<()> {
     let worker = Worker::new(producer, Arc::clone(&shared), rx, event_tx, 48_000);
     let thread = std::thread::spawn(move || worker.run());
     let mut output = Output::new(consumer, Arc::clone(&shared), 48_000, 2);
-    tx.send(PlayerCommand::LoadPlaylist(vec![super::TrackSource {
+    let send = |command| {
+        tx.send(Request::Command(command))
+            .map_err(|e| e.to_string())
+    };
+    send(PlayerCommand::LoadPlaylist(vec![super::TrackSource {
         path,
-    }]))
-    .map_err(|e| e.to_string())?;
-    tx.send(PlayerCommand::Play(0)).map_err(|e| e.to_string())?;
+    }]))?;
+    send(PlayerCommand::Play(0))?;
     let deadline = Instant::now() + Duration::from_secs(3);
     while shared.written.load(Ordering::Acquire) < CAPACITY as u64 {
         if Instant::now() > deadline {
@@ -340,9 +343,8 @@ fn worker_seeks_and_stops_while_ring_is_full_and_paused() -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    tx.send(PlayerCommand::Pause).map_err(|e| e.to_string())?;
-    tx.send(PlayerCommand::Seek(2.0))
-        .map_err(|e| e.to_string())?;
+    send(PlayerCommand::Pause)?;
+    send(PlayerCommand::Seek(2.0))?;
     let mut boundary = None;
     while boundary.is_none() {
         match event_rx
@@ -366,9 +368,8 @@ fn worker_seeks_and_stops_while_ring_is_full_and_paused() -> Result<()> {
     output.fill(&mut samples);
     assert_eq!(boundary, Some(shared.read.load(Ordering::Acquire)));
     assert!(samples.iter().all(|s| *s == 0.0));
-    tx.send(PlayerCommand::Stop).map_err(|e| e.to_string())?;
-    tx.send(PlayerCommand::Shutdown)
-        .map_err(|e| e.to_string())?;
+    send(PlayerCommand::Stop)?;
+    send(PlayerCommand::Shutdown)?;
     thread.join().map_err(|_| "сбой потока")?;
     Ok(())
 }

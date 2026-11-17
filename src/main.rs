@@ -1,10 +1,12 @@
 mod console;
+mod persist;
 mod spikes;
 mod ui;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
-    if let Some(argument) = args.next() {
+    let first = args.next();
+    if let Some(argument) = &first {
         if argument == "--audio-check" {
             let path = args.next().ok_or("после --audio-check укажи файл")?;
             let report =
@@ -46,20 +48,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             return Ok(());
         }
-        return Err("неизвестный аргумент; доступны --play <файлы>, --render <файл> <новый.wav>, --audio-check <файл>, --eq-report, --font-report и --scan <папка>".into());
+        if argument != "--" && argument != "--shell" && argument.to_string_lossy().starts_with("--")
+        {
+            return Err(format!("неизвестный аргумент: {}", argument.to_string_lossy()).into());
+        }
     }
+    let shell = first
+        .as_deref()
+        .is_some_and(|argument| argument == "--shell");
+    let files = first
+        .into_iter()
+        .filter(|argument| argument != "--")
+        .chain(args)
+        .map(std::path::PathBuf::from)
+        .collect();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1160.0, 740.0])
-            .with_min_inner_size([640.0, 480.0]),
+            .with_inner_size(if shell {
+                [1160.0, 740.0]
+            } else {
+                [690.0, 450.0]
+            })
+            .with_min_inner_size([480.0, 300.0]),
         renderer: eframe::Renderer::Wgpu,
         system_font_fallback: false,
         ..Default::default()
     };
     eframe::run_native(
-        "PSLSVT // SND · СТАДИЯ 0",
+        "PSLSVT // SND",
         options,
-        Box::new(|cc| Ok(Box::new(ui::app::Shell::new(cc)?))),
+        Box::new(move |cc| {
+            if shell {
+                Ok(Box::new(ui::app::Shell::new(cc)?))
+            } else {
+                Ok(Box::new(ui::player::Player::new(cc, files)))
+            }
+        }),
     )?;
     Ok(())
 }

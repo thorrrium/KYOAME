@@ -7,7 +7,7 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -15,8 +15,11 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use super::{
     EqPreset, EqState, Result,
     callback::{CAPACITY, Output, Shared},
-    worker::{Message, Worker},
+    worker::{Message, Request, Worker},
 };
+
+const STREAM_INTERRUPTED: u32 = 1;
+const DEVICE_UNAVAILABLE: u32 = 2;
 
 #[derive(Debug, Clone)]
 pub struct TrackSource {
@@ -34,6 +37,8 @@ pub enum PlayerCommand {
     Next,
     Prev,
     SetVolume(f32),
+    SetOutputDevice(Option<String>),
+    SetTrackGain(f32),
     SetEqBand(usize, f32),
     SetEqEnabled(bool),
     SetEqPreset(EqPreset),
@@ -51,6 +56,8 @@ pub enum PlayerEvent {
     },
     EndOfQueue,
     TrackError(String),
+    DeviceChanged(String),
+    DeviceLost(String),
     Stopped,
     SourceInfo {
         track: usize,
@@ -104,11 +111,17 @@ struct Segment {
     epoch: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Recovery {
+    Retry,
+    Lost,
+}
+
 pub struct AudioEngine {
     spectrum: super::spectrum::Spectrum,
     stream: Option<cpal::Stream>,
     worker: Option<JoinHandle<()>>,
-    commands: Sender<PlayerCommand>,
+    commands: Sender<Request>,
     receiver: Receiver<Message>,
     shared: Arc<Shared>,
     pub output: OutputInfo,
@@ -117,6 +130,23 @@ pub struct AudioEngine {
     segment: Option<Segment>,
     last_position: (f64, f64),
     stopped: bool,
+    ended: bool,
+    requested_rate: Option<u32>,
+    requested_device: Option<String>,
+    device_id: cpal::DeviceId,
+    next_device_check: Instant,
+    recovery: Option<Recovery>,
+}
+
+fn device_name(device: &cpal::Device) -> Result<String> {
+    device
+        .description()
+        .map(|desc| desc.name().to_owned())
+        .map_err(|e| e.to_string())
+}
+
+fn output_devices(host: &cpal::Host) -> Result<impl Iterator<Item = cpal::Device>> {
+    host.output_devices().map_err(|e| e.to_string())
 }
 
 fn build<T>(
@@ -146,8 +176,13 @@ where
                         .fetch_max(latency.min(u64::MAX as u128) as u64, Ordering::Relaxed);
                 });
             },
-            move |_| {
-                shared.stream_error.store(true, Ordering::Release);
+            move |error| {
+                let flag = if error.kind() == cpal::ErrorKind::DeviceNotAvailable {
+                    DEVICE_UNAVAILABLE
+                } else {
+                    STREAM_INTERRUPTED
+                };
+                shared.stream_error.fetch_or(flag, Ordering::Release);
             },
             Some(Duration::from_secs(3)),
         )
@@ -170,10 +205,46 @@ impl AudioEngine {
     }
 
     pub fn new(requested_rate: Option<u32>) -> Result<Self> {
+        Self::open(requested_rate, None)
+    }
+
+    pub fn with_output_device(name: Option<&str>) -> Result<Self> {
+        Self::open(None, name)
+    }
+
+    pub fn devices() -> Vec<String> {
+        let mut names = Vec::new();
+        match output_devices(&cpal::default_host()) {
+            Ok(devices) => {
+                for device in devices {
+                    match device_name(&device) {
+                        Ok(name) => names.push(name),
+                        Err(error) => eprintln!("Не удалось прочитать имя выхода: {error}"),
+                    }
+                }
+            }
+            Err(error) => eprintln!("Не удалось перечислить выходы: {error}"),
+        }
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    pub fn active_output(&self) -> Option<&OutputInfo> {
+        self.recovery.is_none().then_some(&self.output)
+    }
+
+    fn open(requested_rate: Option<u32>, name: Option<&str>) -> Result<Self> {
         let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or("не найдено устройство вывода звука")?;
+        let device = if let Some(name) = name {
+            output_devices(&host)?
+                .find(|device| device_name(device).is_ok_and(|candidate| candidate == name))
+                .ok_or_else(|| format!("не найден выход «{name}»"))?
+        } else {
+            host.default_output_device()
+                .ok_or("не найдено устройство вывода звука")?
+        };
+        let device_id = device.id().map_err(|e| e.to_string())?;
         let mut supported = device.default_output_config().map_err(|e| e.to_string())?;
         if let Some(rate) = requested_rate
             && rate != supported.sample_rate()
@@ -192,11 +263,7 @@ impl AudioEngine {
         }
         let format = supported.sample_format();
         let info = OutputInfo {
-            device: device
-                .description()
-                .map_err(|e| e.to_string())?
-                .name()
-                .into(),
+            device: device_name(&device)?,
             rate,
             channels,
             format,
@@ -237,10 +304,16 @@ impl AudioEngine {
             segment: None,
             last_position: (0.0, 0.0),
             stopped: true,
+            ended: false,
+            requested_rate,
+            requested_device: name.map(str::to_owned),
+            device_id,
+            next_device_check: Instant::now() + Duration::from_secs(2),
+            recovery: None,
         })
     }
 
-    pub fn command(&self, command: PlayerCommand) -> Result<()> {
+    pub fn command(&mut self, command: PlayerCommand) -> Result<()> {
         match command {
             PlayerCommand::SetEqBand(index, db) => self.shared.eq.set_band(index, db),
             PlayerCommand::SetEqEnabled(enabled) => {
@@ -258,22 +331,126 @@ impl AudioEngine {
                 self.shared.volume.store(value.to_bits(), Ordering::Relaxed);
                 Ok(())
             }
+            PlayerCommand::SetTrackGain(db) => {
+                if !db.is_finite() || !(-12.0..=12.0).contains(&db) {
+                    return Err("коррекция трека должна быть от −12 до +12 дБ".into());
+                }
+                self.shared
+                    .track_gain
+                    .store(10.0_f32.powf(db / 20.0).to_bits(), Ordering::Relaxed);
+                Ok(())
+            }
+            PlayerCommand::SetOutputDevice(name) => self.switch_output(name.as_deref()),
             PlayerCommand::Seek(value) if !value.is_finite() => {
                 Err("позиция должна быть конечным числом".into())
             }
-            command => self
-                .commands
-                .send(command)
-                .map_err(|_| "поток декодера остановлен".into()),
+            command => self.send(Request::Command(command)),
+        }
+    }
+
+    pub fn cue(&self, track: usize, position: f64, paused: bool) -> Result<()> {
+        if !position.is_finite() || position < 0.0 {
+            return Err("недопустимая позиция воспроизведения".into());
+        }
+        self.send(Request::Cue {
+            track,
+            position,
+            paused,
+        })
+    }
+
+    fn send(&self, request: Request) -> Result<()> {
+        self.commands
+            .send(request)
+            .map_err(|_| "поток декодера остановлен".into())
+    }
+
+    fn switch_output(&mut self, name: Option<&str>) -> Result<()> {
+        let mut next = Self::open(self.requested_rate, name)?;
+        let eq = self.eq_state();
+        for (index, db) in eq.gains_db.into_iter().enumerate() {
+            next.shared.eq.set_band(index, db)?;
+        }
+        next.shared.eq.enable(eq.enabled);
+        next.shared.volume.store(
+            self.shared.volume.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        next.shared.track_gain.store(
+            self.shared.track_gain.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+
+        // Serialize with transport commands already sent to the decoder.
+        let (tx, rx) = mpsc::channel();
+        self.send(Request::Snapshot(tx))?;
+        let snapshot = rx
+            .recv_timeout(Duration::from_secs(1))
+            .map_err(|e| format!("декодер не подтвердил смену выхода: {e}"))?;
+        self.stream.take();
+        let (position, total) = self.read_position();
+        let epoch = self.shared.epoch.load(Ordering::Acquire);
+        let restore = self
+            .segment
+            .filter(|s| s.epoch == epoch)
+            .map(|s| (s.track, position, total))
+            .or_else(|| {
+                self.boundaries
+                    .iter()
+                    .find_map(|(_, pending_epoch, event)| match event {
+                        PlayerEvent::SegmentStart {
+                            track,
+                            start_sec,
+                            total_sec,
+                            ..
+                        } if *pending_epoch == epoch => Some((*track, *start_sec, *total_sec)),
+                        _ => None,
+                    })
+            });
+        next.command(PlayerCommand::LoadPlaylist(snapshot.playlist))?;
+        if let Some((track, position, total)) = restore {
+            next.cue(track, position, snapshot.paused || self.ended)?;
+            next.last_position = (position, total);
+        }
+        next.outbox = std::mem::take(&mut self.outbox);
+        next.outbox
+            .push_back(PlayerEvent::DeviceChanged(next.output.device.clone()));
+        *self = next;
+        Ok(())
+    }
+
+    fn check_output(&mut self) {
+        let due = Instant::now() >= self.next_device_check;
+        if self.recovery.is_some() && !due {
+            return;
+        }
+        let error = self.shared.stream_error.swap(0, Ordering::AcqRel);
+        if !due && error == 0 {
+            return;
+        }
+        self.next_device_check = Instant::now() + Duration::from_secs(2);
+        let absent = error & DEVICE_UNAVAILABLE != 0
+            || output_devices(&cpal::default_host()).is_ok_and(|mut devices| {
+                !devices.any(|device| device.id().is_ok_and(|id| id == self.device_id))
+            });
+        if absent && self.recovery != Some(Recovery::Lost) {
+            self.requested_device = None;
+            self.recovery = Some(Recovery::Lost);
+            self.outbox
+                .push_back(PlayerEvent::DeviceLost(self.output.device.clone()));
+        }
+        if error != 0 {
+            self.recovery.get_or_insert(Recovery::Retry);
+        }
+        if self.recovery.is_some() {
+            let target = self.requested_device.clone();
+            if let Err(error) = self.switch_output(target.as_deref()) {
+                eprintln!("Выход звука пока недоступен: {error}");
+            }
         }
     }
 
     fn poll(&mut self) -> u64 {
-        if self.shared.stream_error.swap(false, Ordering::AcqRel) {
-            self.outbox.push_back(PlayerEvent::TrackError(
-                "ошибка потока устройства; перезапусти плеер".into(),
-            ));
-        }
         while let Ok(message) = self.receiver.try_recv() {
             match message {
                 Message::Immediate(event) => self.outbox.push_back(event),
@@ -317,12 +494,15 @@ impl AudioEngine {
                     });
                     self.last_position = (*start_sec, *total_sec);
                     self.stopped = false;
+                    self.ended = false;
                 }
                 PlayerEvent::Stopped => {
                     self.segment = None;
                     self.last_position = (0.0, self.last_position.1);
                     self.stopped = true;
+                    self.ended = false;
                 }
+                PlayerEvent::EndOfQueue => self.ended = true,
                 _ => {}
             }
             self.outbox.push_back(event);
@@ -331,11 +511,16 @@ impl AudioEngine {
     }
 
     pub fn events(&mut self) -> Vec<PlayerEvent> {
+        self.check_output();
         self.poll();
         self.outbox.drain(..).collect()
     }
 
     pub fn position(&mut self) -> (f64, f64) {
+        self.read_position()
+    }
+
+    fn read_position(&mut self) -> (f64, f64) {
         let read = self.poll();
         if !self.stopped
             && let Some(segment) = self.segment

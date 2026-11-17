@@ -22,6 +22,7 @@ pub(super) struct Shared {
     pub finished: AtomicBool,
     pub shutdown: AtomicBool,
     pub volume: AtomicU32,
+    pub track_gain: AtomicU32,
     pub eq: EqParameters,
     pub clipped_samples: AtomicU64,
     pub underruns: AtomicU64,
@@ -29,7 +30,7 @@ pub(super) struct Shared {
     pub callbacks: AtomicU64,
     pub max_callback_frames: AtomicU64,
     pub max_device_latency_us: AtomicU64,
-    pub stream_error: AtomicBool,
+    pub stream_error: AtomicU32,
 }
 
 impl Default for Shared {
@@ -44,6 +45,7 @@ impl Default for Shared {
             finished: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             volume: AtomicU32::new(0.62_f32.to_bits()),
+            track_gain: AtomicU32::new(1.0_f32.to_bits()),
             eq: EqParameters::new(48_000),
             clipped_samples: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
@@ -51,7 +53,7 @@ impl Default for Shared {
             callbacks: AtomicU64::new(0),
             max_callback_frames: AtomicU64::new(0),
             max_device_latency_us: AtomicU64::new(0),
-            stream_error: AtomicBool::new(false),
+            stream_error: AtomicU32::new(0),
         }
     }
 }
@@ -70,6 +72,7 @@ pub(super) struct Output {
     shared: Arc<Shared>,
     read: u64,
     gain: f64,
+    track_gain: f64,
     smoothing: f64,
     channels: usize,
     equalizer: Equalizer,
@@ -84,6 +87,7 @@ impl Output {
             shared,
             read: 0,
             gain: 0.0,
+            track_gain: 1.0,
             smoothing: 1.0 - (-1.0 / (0.01 * rate as f64)).exp(),
             channels,
             equalizer: Equalizer::new(rate),
@@ -136,11 +140,14 @@ impl Output {
         }
         let target = f32::from_bits(self.shared.volume.load(Ordering::Relaxed)) as f64;
         let target_gain = target * target;
+        let target_track_gain =
+            f32::from_bits(self.shared.track_gain.load(Ordering::Relaxed)) as f64;
         let mut missing = 0;
         let mut clipped = 0;
         for out in data.chunks_exact_mut(self.channels) {
             self.equalizer.advance(&self.shared.eq);
             self.gain += self.smoothing * (target_gain - self.gain);
+            self.track_gain += self.smoothing * (target_track_gain - self.track_gain);
             if (target_gain - self.gain).abs() < 1e-12 {
                 self.gain = target_gain;
             }
@@ -161,8 +168,8 @@ impl Output {
                     self.read += 1;
                     let signal = self.equalizer.process(frame);
                     self.observe([signal[0] as f32, signal[1] as f32], true);
-                    let left = signal[0] * self.gain;
-                    let right = signal[1] * self.gain;
+                    let left = signal[0] * self.track_gain * self.gain;
+                    let right = signal[1] * self.track_gain * self.gain;
                     clipped += u64::from(left.abs() > 1.0) + u64::from(right.abs() > 1.0);
                     let left = left.clamp(-1.0, 1.0) as f32;
                     let right = right.clamp(-1.0, 1.0) as f32;
