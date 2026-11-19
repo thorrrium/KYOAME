@@ -1,0 +1,267 @@
+use eframe::egui::{
+    self, Align2, Color32, FontId, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke,
+    StrokeKind, Ui, pos2, vec2,
+};
+
+use crate::ui::theme::{Palette, label_font, pixel_font};
+
+#[derive(Clone, Copy)]
+pub(super) enum Icon {
+    Play,
+    Pause,
+    Previous,
+    Next,
+    Menu,
+    Settings,
+    Back,
+    Close,
+    Plus,
+}
+
+pub(super) fn icon(painter: &Painter, center: Pos2, icon: Icon, color: Color32) {
+    let stroke = Stroke::new(1.25, color);
+    let line = |a, b| painter.line_segment([center + a, center + b], stroke);
+    let triangle = |offset: f32, direction: f32| {
+        painter.add(Shape::convex_polygon(
+            vec![
+                center + vec2(offset - direction * 3.0, -4.0),
+                center + vec2(offset - direction * 3.0, 4.0),
+                center + vec2(offset + direction * 4.0, 0.0),
+            ],
+            color,
+            Stroke::NONE,
+        ))
+    };
+    match icon {
+        Icon::Play => {
+            triangle(0.0, 1.0);
+        }
+        Icon::Previous | Icon::Next => {
+            let direction = if matches!(icon, Icon::Next) {
+                1.0
+            } else {
+                -1.0
+            };
+            triangle(-3.0, direction);
+            triangle(3.0, direction);
+        }
+        Icon::Pause => {
+            for x in [-2.0, 2.0] {
+                painter.rect_filled(
+                    Rect::from_center_size(center + vec2(x, 0.0), vec2(2.0, 9.0)),
+                    0,
+                    color,
+                );
+            }
+        }
+        Icon::Menu => {
+            for y in [-4.0, 0.0, 4.0] {
+                line(vec2(-5.0, y), vec2(5.0, y));
+            }
+        }
+        Icon::Settings => {
+            painter.circle_stroke(center, 3.7, stroke);
+            painter.circle_filled(center, 1.2, color);
+            for index in 0..8 {
+                let direction = egui::Vec2::angled(index as f32 * std::f32::consts::FRAC_PI_4);
+                line(direction * 4.0, direction * 6.0);
+            }
+        }
+        Icon::Back => {
+            line(vec2(-5.0, 0.0), vec2(5.0, 0.0));
+            line(vec2(-5.0, 0.0), vec2(-1.0, -4.0));
+            line(vec2(-5.0, 0.0), vec2(-1.0, 4.0));
+        }
+        Icon::Close => {
+            line(vec2(-4.0, -4.0), vec2(4.0, 4.0));
+            line(vec2(-4.0, 4.0), vec2(4.0, -4.0));
+        }
+        Icon::Plus => {
+            line(vec2(-4.0, 0.0), vec2(4.0, 0.0));
+            line(vec2(0.0, -4.0), vec2(0.0, 4.0));
+        }
+    }
+}
+
+pub(super) fn button(ui: &mut Ui, p: Palette, title: &str, selected: bool) -> Response {
+    let font = if title.is_ascii() {
+        pixel_font(9.0)
+    } else {
+        label_font(11.0)
+    };
+    ui.add(
+        egui::Button::new(RichText::new(title).font(font))
+            .corner_radius(0)
+            .fill(if selected {
+                p.bg.lerp_to_gamma(p.acc, 0.19)
+            } else {
+                p.bg
+            })
+            .stroke(Stroke::new(1.0, if selected { p.acc } else { p.line }))
+            .min_size(vec2(0.0, 28.0)),
+    )
+}
+
+pub(super) fn icon_button(
+    ui: &mut Ui,
+    p: Palette,
+    glyph: Icon,
+    label: &str,
+    size: egui::Vec2,
+    selected: bool,
+) -> Response {
+    let response = control(ui, p, size, selected);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    icon(
+        ui.painter(),
+        response.rect.center(),
+        glyph,
+        if !ui.is_enabled() {
+            p.dim
+        } else if selected {
+            p.ac2
+        } else {
+            p.hi
+        },
+    );
+    response.on_hover_text(label)
+}
+
+pub(super) fn labeled_icon(
+    ui: &mut Ui,
+    p: Palette,
+    glyph: Icon,
+    title: &str,
+    selected: bool,
+) -> Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(title.into(), label_font(11.0), p.fg);
+    let response = control(ui, p, vec2((galley.size().x + 34.0).ceil(), 28.0), selected);
+    let center = response.rect.left_center();
+    icon(ui.painter(), center + vec2(13.0, 0.0), glyph, p.hi);
+    let origin = center + vec2(25.0, -galley.size().y * 0.5);
+    ui.painter().galley(origin, galley, p.fg);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+    response
+}
+
+fn control(ui: &mut Ui, p: Palette, size: egui::Vec2, selected: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let accent = selected || response.hovered() || response.has_focus();
+    ui.painter().rect_filled(
+        rect,
+        0,
+        if accent {
+            p.bg.lerp_to_gamma(p.acc, 0.19)
+        } else {
+            p.bg
+        },
+    );
+    border(ui.painter(), rect, if accent { p.acc } else { p.line });
+    response
+}
+
+pub(super) fn label(ui: &mut Ui, p: Palette, text: impl Into<String>, size: f32) {
+    ui.label(RichText::new(text).font(label_font(size)).color(p.dim));
+}
+
+pub(super) fn trim(painter: &Painter, rect: Rect, text: &str, font: FontId, color: Color32) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, color);
+    job.wrap.max_width = rect.width().max(0.0);
+    job.wrap.max_rows = 1;
+    let galley = painter.layout_job(job);
+    let origin = pos2(rect.left(), rect.center().y - galley.size().y * 0.5);
+    painter.with_clip_rect(rect).galley(origin, galley, color);
+}
+
+pub(super) fn border(painter: &Painter, rect: Rect, color: Color32) {
+    painter.rect_stroke(rect, 0, Stroke::new(1.0, color), StrokeKind::Inside);
+}
+
+pub(super) fn cover(ui: &mut Ui, p: Palette, side: f32, loaded: bool, sense: Sense) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(side, side), sense);
+    ui.painter().rect_filled(rect, 0, p.bg);
+    border(ui.painter(), rect, p.line);
+    // Draw a static replacement for cover art using the reference's glyph motif.
+    let inset = (side * 0.12).round();
+    border(
+        ui.painter(),
+        rect.shrink(inset),
+        p.pan.lerp_to_gamma(p.line, 0.65),
+    );
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        if loaded { p.glyph } else { "無" },
+        label_font((side * 0.40).round()),
+        p.acc,
+    );
+    response
+}
+
+pub(super) fn spectrum(ui: &mut Ui, p: Palette, size: egui::Vec2, mini: bool) -> Response {
+    let (rect, response) =
+        ui.allocate_exact_size(size, if mini { Sense::click() } else { Sense::hover() });
+    ui.painter().rect_filled(rect, 0, p.bg);
+    border(
+        ui.painter(),
+        rect,
+        if response.hovered() && mini {
+            p.acc
+        } else {
+            p.line
+        },
+    );
+    let inner = rect.shrink(if mini { 4.0 } else { 10.0 });
+    let bands = if mini { 32 } else { 40 };
+    let step = inner.width() / bands as f32;
+    for index in 0..bands {
+        let left = inner.left() + index as f32 * step;
+        let height = if mini { 2.0 } else { 3.0 };
+        let bar = Rect::from_min_max(
+            pos2(left, inner.bottom() - height),
+            pos2(left + (step - 2.0).max(1.0), inner.bottom()),
+        );
+        ui.painter().rect_filled(bar, 0, p.line);
+    }
+    response
+}
+
+pub(super) fn segments(
+    ui: &mut Ui,
+    p: Palette,
+    width: f32,
+    height: f32,
+    count: usize,
+    ratio: f64,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+    let step = width / count as f32;
+    for index in 0..count {
+        let left = (rect.left() + index as f32 * step).round();
+        let right = (rect.left() + (index + 1) as f32 * step).round();
+        if right > left {
+            ui.painter().rect_filled(
+                Rect::from_min_max(
+                    pos2(left, rect.top()),
+                    pos2((right - 1.0).max(left + 1.0), rect.bottom()),
+                ),
+                0,
+                if (index as f64) < ratio * count as f64 {
+                    p.acc
+                } else {
+                    p.line
+                },
+            );
+        }
+    }
+    response
+}
+
+pub(super) fn pointer_ratio(response: &Response) -> Option<f64> {
+    let point = response.interact_pointer_pos()?;
+    Some(f64::from(
+        ((point.x - response.rect.left()) / response.rect.width()).clamp(0.0, 1.0),
+    ))
+}

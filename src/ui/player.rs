@@ -3,11 +3,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui::{self, Key, Rect, Sense, vec2};
+use eframe::egui;
 use pslsvt_snd::audio::{AudioEngine, PlayerCommand, PlayerEvent, TrackSource};
 
 use super::theme;
 use crate::persist::{self, PlayerState};
+
+mod clock;
+mod layout;
+mod track_info;
+mod widgets;
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 const DEVICE_INTERVAL: Duration = Duration::from_secs(2);
@@ -16,11 +21,13 @@ const DEFAULT_OUTPUT: &str = "Системное по умолчанию";
 
 pub struct Player {
     state: PlayerState,
+    layout: layout::Layout,
     engine: Option<AudioEngine>,
     devices: Vec<String>,
     playing: bool,
     loaded: bool,
     ended: bool,
+    track_error: bool,
     total: f64,
     dirty: bool,
     last_save: Instant,
@@ -40,11 +47,13 @@ impl Player {
         };
         let mut player = Self {
             state,
+            layout: layout::Layout::default(),
             engine: None,
             devices: AudioEngine::devices(),
             playing: false,
             loaded: false,
             ended: false,
+            track_error: false,
             total: 0.0,
             dirty: false,
             last_save: Instant::now(),
@@ -70,12 +79,13 @@ impl Player {
             player.playing = true;
             player.dirty = true;
         }
+        player.layout.track_info.add(&player.state.queue);
         player.connect();
         player
     }
 
     fn notify(&mut self, message: String) {
-        self.toast = Some((message, Instant::now() + Duration::from_secs(5)));
+        self.toast = Some((message, Instant::now() + Duration::from_secs(4)));
     }
 
     fn audio_files(&mut self, files: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -159,11 +169,15 @@ impl Player {
             self.notify(error);
             return;
         }
+        if self.state.track != track {
+            self.total = 0.0;
+        }
         self.state.track = track;
         self.state.position = position;
         self.playing = !paused;
         self.loaded = false;
         self.ended = false;
+        self.track_error = false;
         self.dirty = true;
     }
 
@@ -213,7 +227,9 @@ impl Player {
         if self.state.queue.is_empty() {
             self.playing = true;
         }
+        self.layout.track_info.add(&files);
         self.state.queue.extend(files);
+        self.notify("ПРИЁМ · ФАЙЛЫ ДОБАВЛЕНЫ".into());
         self.dirty = true;
         self.load_queue();
     }
@@ -236,11 +252,13 @@ impl Player {
                 PlayerEvent::EndOfQueue => {
                     self.set_playing(false);
                     self.ended = true;
+                    self.notify("ОЧЕРЕДЬ · КОНЕЦ".into());
                 }
                 PlayerEvent::TrackError(error) => {
                     self.loaded = false;
                     self.playing = false;
                     self.total = 0.0;
+                    self.track_error = true;
                     self.notify(error);
                 }
                 PlayerEvent::DeviceLost(_) => {
@@ -346,56 +364,6 @@ impl Player {
         }
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui) {
-        let ready = self.engine.is_some() && !self.state.queue.is_empty();
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    ready && self.state.track > 0,
-                    egui::Button::new("Предыдущий"),
-                )
-                .clicked()
-            {
-                self.step(-1);
-            }
-            let play = if self.playing {
-                "Пауза"
-            } else {
-                "Играть"
-            };
-            if ui.add_enabled(ready, egui::Button::new(play)).clicked() {
-                self.set_playing(!self.playing);
-            }
-            let has_next = self.state.track + 1 < self.state.queue.len();
-            if ui
-                .add_enabled(ready && has_next, egui::Button::new("Следующий"))
-                .clicked()
-            {
-                self.step(1);
-            }
-            ui.label(format!(
-                "{} / {}",
-                time_label(self.state.position),
-                time_label(self.total)
-            ));
-        });
-        if let Some(position) = seek_bar(ui, self.loaded, self.state.position, self.total) {
-            self.seek(position);
-        }
-        ui.horizontal(|ui| {
-            ui.label("Громкость");
-            let mut percent = (self.state.volume * 100.0).round() as u32;
-            if ui
-                .add(egui::Slider::new(&mut percent, 0..=100).suffix(" %"))
-                .changed()
-            {
-                self.state.volume = percent as f32 / 100.0;
-                self.send(PlayerCommand::SetVolume(self.state.volume));
-                self.dirty = true;
-            }
-        });
-    }
-
     fn save(&mut self) {
         if !self.dirty {
             return;
@@ -422,6 +390,7 @@ impl eframe::App for Player {
             self.next_devices = now + DEVICE_INTERVAL;
         }
         self.sync_audio();
+        self.layout.track_info.collect();
         #[cfg(windows)]
         self.media_keys();
         #[cfg(windows)]
@@ -438,61 +407,7 @@ impl eframe::App for Player {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        let native = ctx.native_pixels_per_point().unwrap_or(1.0);
-        let scale = if native < 1.5 { 1.0 } else { 2.0 };
-        ctx.set_zoom_factor(scale / native);
-
-        let files = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
-        if !files.is_empty() {
-            self.add_files(files.iter().map(|file| file.path().to_path_buf()).collect());
-        }
-
-        egui::Panel::top("output").resizable(false).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Устройство вывода");
-                self.output_picker(ui);
-            });
-        });
-        egui::Panel::bottom("controls")
-            .resizable(false)
-            .show(ui, |ui| {
-                self.controls(ui);
-                if let Some((message, until)) = &self.toast
-                    && Instant::now() < *until
-                {
-                    ui.colored_label(ui.visuals().warn_fg_color, message);
-                }
-            });
-        egui::CentralPanel::default().show(ui, |ui| {
-            if let Some(path) = self.state.queue.get(self.state.track) {
-                ui.heading(track_title(path));
-                ui.label(format!("ОЧЕРЕДЬ · {}", self.state.queue.len()));
-                egui::ScrollArea::vertical().show_rows(
-                    ui,
-                    ui.spacing().interact_size.y,
-                    self.state.queue.len(),
-                    |ui, rows| {
-                        for index in rows {
-                            let title = track_title(&self.state.queue[index]);
-                            if ui
-                                .selectable_label(self.state.track == index, title)
-                                .double_clicked()
-                            {
-                                self.total = 0.0;
-                                self.cue(index, 0.0, false);
-                            }
-                        }
-                    },
-                );
-            } else {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(40.0);
-                    ui.heading("ОЧЕРЕДЬ ПУСТА");
-                    ui.label("ПЕРЕТАЩИ АУДИО СЮДА");
-                });
-            }
-        });
+        self.draw(ui);
     }
 
     fn on_exit(&mut self) {
@@ -510,56 +425,4 @@ fn track_title(path: &Path) -> std::borrow::Cow<'_, str> {
 fn time_label(seconds: f64) -> String {
     let seconds = seconds as u64;
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
-}
-
-fn seek_bar(ui: &mut egui::Ui, loaded: bool, position: f64, total: f64) -> Option<f64> {
-    let enabled = loaded && total > 0.0;
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), 16.0),
-        if enabled {
-            Sense::click_and_drag()
-        } else {
-            Sense::hover()
-        },
-    );
-    response.widget_info(|| egui::WidgetInfo::slider(enabled, position, "Перемотка"));
-    let palette = theme::PALETTES[0];
-    let pointer = response
-        .interact_pointer_pos()
-        .map(|point| f64::from(((point.x - rect.left()) / rect.width()).clamp(0.0, 1.0)) * total);
-    let preview = pointer.unwrap_or(position);
-    let ratio = if total > 0.0 {
-        (preview / total).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let width = rect.width() / 48.0;
-    for index in 0..48 {
-        let x = rect.left() + index as f32 * width;
-        let segment = Rect::from_min_size(
-            egui::pos2(x, rect.top() + 3.0),
-            vec2((width - 2.0).max(1.0), 10.0),
-        );
-        ui.painter().rect_filled(
-            segment,
-            0.0,
-            if f64::from(index) < ratio * 48.0 {
-                palette.acc
-            } else {
-                palette.line
-            },
-        );
-    }
-    if enabled && (response.clicked() || response.drag_stopped()) {
-        return pointer;
-    }
-    if enabled && response.has_focus() {
-        if ui.input(|input| input.key_pressed(Key::ArrowLeft)) {
-            return Some(position - 5.0);
-        }
-        if ui.input(|input| input.key_pressed(Key::ArrowRight)) {
-            return Some(position + 5.0);
-        }
-    }
-    None
 }

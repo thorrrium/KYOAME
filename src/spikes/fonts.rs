@@ -29,7 +29,7 @@ pub fn report() -> String {
     let ctx = egui::Context::default();
     ctx.set_fonts(theme::fonts());
     let mut report = String::from("# Покрытие встроенных шрифтов\n\n");
-    let _output = ctx.run_ui(Default::default(), |ui| {
+    let mut output = ctx.run_ui(Default::default(), |ui| {
         let ctx = ui.ctx();
         ctx.fonts_mut(|fonts| {
             let body = FontId::monospace(12.0);
@@ -53,5 +53,71 @@ pub fn report() -> String {
             writeln!(report, "Silkscreen применяется только к латинице/цифрам; русские подписи используют DotGothic16 → Plex Mono. Системные и стандартные egui-шрифты отключены.\n\nКоманда повторения: `cargo run -- --font-report`.\n").unwrap();
         });
     });
+    output.textures_delta.clear();
     report.trim_end().to_owned() + "\n"
+}
+
+fn stage_five_coverage() -> (usize, BTreeSet<char>) {
+    // Source files form a superset of the built-in strings. User filenames and
+    // OS-provided device names are open-ended and are outside this check.
+    let mut checked = BTreeSet::new();
+    for source in [
+        include_str!("../main.rs"),
+        include_str!("../ui/media.rs"),
+        include_str!("../ui/player.rs"),
+        include_str!("../ui/player/layout.rs"),
+        include_str!("../ui/theme.rs"),
+        include_str!("../ui/palettes.rs"),
+    ] {
+        checked.extend(source.chars().filter(|ch| !ch.is_control()));
+    }
+    let ctx = egui::Context::default();
+    ctx.set_fonts(theme::fonts());
+    let mut missing = BTreeSet::new();
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        ui.ctx().fonts_mut(|fonts| {
+            for font in [
+                FontId::monospace(12.0),
+                theme::label_font(12.0),
+                theme::pixel_font(11.0),
+            ] {
+                missing.extend(
+                    checked
+                        .iter()
+                        .copied()
+                        .filter(|ch| !fonts.has_glyph(&font, *ch)),
+                );
+            }
+        });
+    });
+    output.textures_delta.clear();
+    (checked.len(), missing)
+}
+
+pub fn stage_five_report() -> String {
+    let (checked, missing) = stage_five_coverage();
+    format!(
+        "# Покрытие шрифтов стадии 5\n\n\
+        Проверено уникальных символов: {checked}. Пропуски: {}.\n\n\
+        Проверены встроенные строки окна, включая подписанные значки, тосты, каомодзи и палитры. \
+        Учтены все три цепочки шрифтов. Названия файлов и устройств зависят от компьютера.\n\
+        \nКоманда повторной проверки — `cargo test stage_five_strings -- --nocapture`.\n",
+        describe(&missing)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn stage_five_strings() {
+        let (checked, missing) = super::stage_five_coverage();
+        println!(
+            "Проверено символов: {checked}. Пропуски: {}.",
+            super::describe(&missing)
+        );
+        assert!(
+            missing.is_empty(),
+            "встроенные строки содержат отсутствующие глифы"
+        );
+    }
 }

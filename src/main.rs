@@ -38,6 +38,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             print!("{report}");
             return Ok(());
         }
+        if argument == "--stage-5-font-report" {
+            let report = spikes::fonts::stage_five_report();
+            std::fs::create_dir_all("reports/stage-5")?;
+            std::fs::write("reports/stage-5/fonts.md", &report)?;
+            print!("{report}");
+            return Ok(());
+        }
         if argument == "--scan" {
             let root = args.next().ok_or("после --scan укажи папку коллекции")?;
             if !spikes::collection::report(std::path::Path::new(&root))? {
@@ -67,7 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_inner_size(if shell {
                 [1160.0, 740.0]
             } else {
-                [690.0, 450.0]
+                [1320.0, 780.0]
             })
             .with_min_inner_size([480.0, 300.0]),
         renderer: eframe::Renderer::Wgpu,

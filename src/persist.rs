@@ -10,6 +10,8 @@ pub struct PlayerState {
     pub position: f64,
     pub volume: f32,
     pub device: Option<String>,
+    pub palette: usize,
+    pub scale: Option<u8>,
 }
 
 impl Default for PlayerState {
@@ -20,6 +22,8 @@ impl Default for PlayerState {
             position: 0.0,
             volume: 0.62,
             device: None,
+            palette: 0,
+            scale: None,
         }
     }
 }

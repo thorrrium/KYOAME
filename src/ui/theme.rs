@@ -61,6 +61,10 @@ pub fn label_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("dot".into()))
 }
 
+pub fn pixel_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("pixel".into()))
+}
+
 pub fn apply(ctx: &egui::Context, palette: Palette) {
     let mut style = (*ctx.global_style()).clone();
     style.visuals = if palette.bg.r() > 128 {
