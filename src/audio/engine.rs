@@ -26,6 +26,25 @@ pub struct TrackSource {
     pub path: PathBuf,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    Queue,
+    Track,
+}
+
+impl RepeatMode {
+    pub(super) fn after(self, index: usize, count: usize) -> Option<usize> {
+        match self {
+            Self::Track => Some(index),
+            _ if index + 1 < count => Some(index + 1),
+            Self::Queue => Some(0),
+            Self::Off => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum PlayerCommand {
     Play(usize),
@@ -36,6 +55,7 @@ pub enum PlayerCommand {
     Seek(f64),
     Next,
     Prev,
+    SetRepeat(RepeatMode),
     SetVolume(f32),
     SetOutputDevice(Option<String>),
     SetTrackGain(f32),
@@ -410,6 +430,7 @@ impl AudioEngine {
                     })
             });
         next.command(PlayerCommand::LoadPlaylist(snapshot.playlist))?;
+        next.command(PlayerCommand::SetRepeat(snapshot.repeat))?;
         if let Some((track, position, total)) = restore {
             next.cue(track, position, snapshot.paused || self.ended)?;
             next.last_position = (position, total);

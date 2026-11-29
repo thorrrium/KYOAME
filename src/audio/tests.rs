@@ -15,7 +15,7 @@ use super::{
     worker::{Message, Request, Worker},
 };
 
-fn fixture(rate: u32, channels: u16, seconds: f64, frequency: f64) -> Result<PathBuf> {
+pub(super) fn fixture(rate: u32, channels: u16, seconds: f64, frequency: f64) -> Result<PathBuf> {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-audio");
     fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
     static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

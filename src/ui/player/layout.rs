@@ -7,6 +7,7 @@ use std::{
 use eframe::egui::{
     self, Align, Align2, Event, FontId, Key, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
 };
+use pslsvt_snd::audio::RepeatMode;
 
 use super::{Player, time_label, track_title};
 use crate::{
@@ -1044,7 +1045,7 @@ impl Player {
                             }
                         }
                         let title_width = if compact {
-                            (ui.available_width() - 270.0).max(48.0)
+                            (ui.available_width() - 310.0).max(48.0)
                         } else {
                             (width * 0.14).clamp(108.0, 245.0)
                         };
@@ -1184,8 +1185,19 @@ impl Player {
         if !compact {
             ui.add_enabled_ui(false, |ui| {
                 button(ui, p, "SHUF", false).on_hover_text("Перемешивание");
-                button(ui, p, "REP", false).on_hover_text("Повтор");
             });
+        }
+        let mode = self.state.repeat;
+        let (caption, tooltip) = match mode {
+            RepeatMode::Off => ("REP", "Повтор выключен"),
+            RepeatMode::Queue => ("REP", "Повтор всей очереди"),
+            RepeatMode::Track => ("REP 1", "Повтор текущего трека"),
+        };
+        if button(ui, p, caption, mode != RepeatMode::Off)
+            .on_hover_text(tooltip)
+            .clicked()
+        {
+            self.cycle_repeat();
         }
     }
 
@@ -1207,10 +1219,9 @@ impl Player {
     }
 
     fn volume_control(&mut self, ui: &mut Ui, p: Palette) {
-        if button(ui, p, "VOL", self.layout.mute_restore.is_some())
-            .on_hover_text("Громкость · M")
-            .clicked()
-        {
+        let mute = button(ui, p, "VOL", self.layout.mute_restore.is_some())
+            .on_hover_text("Громкость · колесо, M — без звука");
+        if mute.clicked() {
             self.mute();
         }
         let response = widgets::segments(ui, p, 74.0, 10.0, 14, f64::from(self.state.volume));
@@ -1221,6 +1232,11 @@ impl Player {
             && let Some(ratio) = widgets::pointer_ratio(&response)
         {
             self.set_volume(ratio as f32);
+        } else {
+            let change = widgets::volume_wheel(&mute.union(response));
+            if change != 0.0 {
+                self.set_volume(self.state.volume + change);
+            }
         }
     }
 

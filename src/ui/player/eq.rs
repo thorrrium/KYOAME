@@ -5,7 +5,7 @@ use crate::ui::theme::{Palette, label_font, pixel_font};
 
 use super::{
     Player,
-    widgets::{border, button_with_height, label},
+    widgets::{border, button_with_height, label, volume_wheel},
 };
 
 const PRESETS: [(&str, EqPreset); 7] = [
@@ -217,28 +217,8 @@ fn knob(ui: &mut Ui, p: Palette, volume: f32) -> Option<f32> {
     response.widget_info(|| egui::WidgetInfo::slider(true, f64::from(volume), "Громкость"));
     let change = if response.dragged() {
         -response.drag_delta().y / 150.0
-    } else if response.hovered() {
-        ui.input_mut(|input| {
-            let scroll = input
-                .events
-                .iter()
-                .filter_map(|event| {
-                    if let egui::Event::MouseWheel { delta, .. } = event {
-                        Some(delta.y)
-                    } else {
-                        None
-                    }
-                })
-                .sum::<f32>();
-            if scroll == 0.0 {
-                0.0
-            } else {
-                input.smooth_scroll_delta.y = 0.0;
-                scroll.signum() * 0.04
-            }
-        })
     } else {
-        0.0
+        volume_wheel(&response)
     };
     let next = (volume + change).clamp(0.0, 1.0);
     let center = rect.center();

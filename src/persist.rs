@@ -1,5 +1,6 @@
 use std::{fs, io, path::PathBuf};
 
+use pslsvt_snd::audio::RepeatMode;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, Serialize)]
@@ -18,6 +19,7 @@ pub struct PlayerState {
     pub background_spectrum: BackgroundSpectrum,
     pub normalize_volume: bool,
     pub normalize_preamp: f32,
+    pub repeat: RepeatMode,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
@@ -52,6 +54,7 @@ impl Default for PlayerState {
             background_spectrum: BackgroundSpectrum::default(),
             normalize_volume: false,
             normalize_preamp: 0.0,
+            repeat: RepeatMode::Off,
         }
     }
 }

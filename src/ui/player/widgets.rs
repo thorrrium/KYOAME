@@ -5,6 +5,73 @@ use eframe::egui::{
 
 use crate::ui::theme::{Palette, label_font, pixel_font};
 
+pub(super) fn volume_wheel(response: &Response) -> f32 {
+    if !response.contains_pointer() {
+        return 0.0;
+    }
+    response.ctx.input_mut(|input| {
+        // Use the wheel events to keep the step independent of scroll smoothing.
+        input.smooth_scroll_delta.y = 0.0;
+        input
+            .events
+            .iter()
+            .map(|event| match event {
+                egui::Event::MouseWheel { delta, .. } if delta.y != 0.0 => 0.04 * delta.y.signum(),
+                _ => 0.0,
+            })
+            .sum()
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn wheel_steps_only_when_the_pointer_is_over_the_volume_controls() {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::ui::theme::fonts());
+    let frame = |events| {
+        let mut controls = Rect::NOTHING;
+        let mut change = 0.0;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.horizontal(|ui| {
+                    let p = crate::ui::theme::PALETTES[0];
+                    let mute = button(ui, p, "VOL", false);
+                    let scale = segments(ui, p, 74.0, 10.0, 14, 0.5);
+                    let response = mute.union(scale);
+                    controls = response.rect;
+                    change = volume_wheel(&response);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        (controls, change)
+    };
+    let (controls, _) = frame(vec![]);
+    let scroll = |pointer, steps: &[f32]| {
+        let mut events = vec![egui::Event::PointerMoved(pointer)];
+        events.extend(steps.iter().map(|&y| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, y),
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+            phase: egui::TouchPhase::Move,
+        }));
+        frame(events).1
+    };
+    let button_point = pos2(controls.left() + 5.0, controls.center().y);
+    let scale_point = pos2(controls.right() - 5.0, controls.center().y);
+    assert_eq!(scroll(button_point, &[1.0]), 0.04);
+    assert_eq!(scroll(scale_point, &[-1.0, -1.0]), -0.08);
+    assert_eq!(
+        scroll(controls.right_bottom() + vec2(20.0, 20.0), &[1.0]),
+        0.0
+    );
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
     Play,

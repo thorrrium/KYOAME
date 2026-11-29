@@ -10,7 +10,8 @@ mod worker;
 
 pub use dsp::equalizer::{EqPreset, EqState, FREQUENCIES as EQ_FREQUENCIES};
 pub use engine::{
-    AudioEngine, Diagnostics, OutputInfo, PlayerCommand, PlayerEvent, SpectrumFrame, TrackSource,
+    AudioEngine, Diagnostics, OutputInfo, PlayerCommand, PlayerEvent, RepeatMode, SpectrumFrame,
+    TrackSource,
 };
 
 type Result<T> = std::result::Result<T, String>;

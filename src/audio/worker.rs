@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     sync::{
         Arc,
         atomic::Ordering,
@@ -13,7 +14,7 @@ use rtrb::Producer;
 use super::{
     Frame, Result,
     callback::{CAPACITY, Shared},
-    engine::{PlayerCommand, PlayerEvent, TrackSource},
+    engine::{PlayerCommand, PlayerEvent, RepeatMode, TrackSource},
     resample::FileStream,
 };
 
@@ -39,6 +40,14 @@ pub(super) enum Request {
 pub(super) struct PlaybackSnapshot {
     pub playlist: Vec<TrackSource>,
     pub paused: bool,
+    pub repeat: RepeatMode,
+}
+
+#[derive(Clone, Copy)]
+struct BufferedSegment {
+    at: u64,
+    track: usize,
+    start: f64,
 }
 
 pub(super) struct Worker {
@@ -55,6 +64,8 @@ pub(super) struct Worker {
     written: u64,
     epoch: u64,
     end_sent: bool,
+    repeat: RepeatMode,
+    segments: VecDeque<BufferedSegment>,
 }
 
 impl Worker {
@@ -79,6 +90,8 @@ impl Worker {
             written: 0,
             epoch: 0,
             end_sent: false,
+            repeat: RepeatMode::Off,
+            segments: VecDeque::new(),
         }
     }
 
@@ -107,19 +120,69 @@ impl Worker {
         self.offset = 0;
         self.shared.finished.store(false, Ordering::Release);
         self.end_sent = false;
+        self.segments.clear();
     }
 
-    fn announce(&self) -> Result<()> {
+    fn forget_played_segments(&mut self, read: u64) {
+        while self
+            .segments
+            .get(1)
+            .is_some_and(|segment| segment.at <= read)
+        {
+            self.segments.pop_front();
+        }
+    }
+
+    fn set_repeat(&mut self, repeat: RepeatMode) -> Result<()> {
+        if self.repeat == repeat {
+            return Ok(());
+        }
+        self.repeat = repeat;
+        let read = self.shared.read.load(Ordering::Acquire);
+        self.forget_played_segments(read);
+        let count = self.playlist.len();
+        let incompatible = self
+            .segments
+            .iter()
+            .zip(self.segments.iter().skip(1))
+            .any(|(before, after)| repeat.after(before.track, count) != Some(after.track));
+        let premature_end = self.end_sent
+            && read < self.written
+            && self
+                .current
+                .is_some_and(|index| repeat.after(index, count).is_some());
+        if (incompatible || premature_end)
+            && let Some(segment) = self.segments.front().copied()
+        {
+            // A different continuation is already queued. Rebuild from the point
+            // the output reached, invalidating the old samples and boundary events.
+            let position =
+                segment.start + read.saturating_sub(segment.at) as f64 / f64::from(self.rate);
+            let paused = self.shared.paused.load(Ordering::Acquire);
+            self.open_track(segment.track, true, position, paused)?;
+        }
+        Ok(())
+    }
+
+    fn announce(&mut self) -> Result<()> {
         if let (Some(track), Some(source)) = (self.current, &self.source) {
+            let start = source.start;
+            let total = source.total();
             self.send(
                 PlayerEvent::SegmentStart {
                     at_frame: self.written,
                     track,
-                    start_sec: source.start,
-                    total_sec: source.total(),
+                    start_sec: start,
+                    total_sec: total,
                 },
                 true,
             )?;
+            self.forget_played_segments(self.shared.read.load(Ordering::Acquire));
+            self.segments.push_back(BufferedSegment {
+                at: self.written,
+                track,
+                start,
+            });
         }
         Ok(())
     }
@@ -174,6 +237,7 @@ impl Worker {
                 let _ = reply.send(PlaybackSnapshot {
                     playlist: self.playlist.clone(),
                     paused: self.shared.paused.load(Ordering::Acquire),
+                    repeat: self.repeat,
                 });
             }
         }
@@ -192,6 +256,7 @@ impl Worker {
                 self.send(PlayerEvent::Stopped, true)?;
             }
             PlayerCommand::Play(index) => self.play(index, true)?,
+            PlayerCommand::SetRepeat(repeat) => self.set_repeat(repeat)?,
             PlayerCommand::Pause => {
                 self.shared.paused.store(true, Ordering::Release);
             }
@@ -247,7 +312,7 @@ impl Worker {
     }
 
     fn pump(&mut self) -> Result<()> {
-        if self.source.is_none() || self.shared.paused.load(Ordering::Acquire) {
+        if self.source.is_none() || self.end_sent || self.shared.paused.load(Ordering::Acquire) {
             return Ok(());
         }
         if self.offset == self.pending.len() && self.producer.slots() > 0 {
@@ -261,17 +326,22 @@ impl Worker {
                 }
                 None => {
                     if let Some(index) = self.current
-                        && index + 1 < self.playlist.len()
+                        && let Some(next) = self.repeat.after(index, self.playlist.len())
                     {
-                        self.play(index + 1, false)?;
+                        if self.repeat != RepeatMode::Off
+                            && self.segments.back().is_some_and(|segment| {
+                                segment.at == self.written && segment.start == 0.0
+                            })
+                        {
+                            return Err("ПОВТОР · В ТРЕКЕ НЕТ ЗВУКОВЫХ ДАННЫХ".into());
+                        }
+                        self.play(next, false)?;
                         return Ok(());
                     }
-                    if !self.end_sent {
-                        self.shared.finished.store(true, Ordering::Release);
-                        self.shared.ready.store(true, Ordering::Release);
-                        self.send(PlayerEvent::EndOfQueue, true)?;
-                        self.end_sent = true;
-                    }
+                    self.shared.finished.store(true, Ordering::Release);
+                    self.shared.ready.store(true, Ordering::Release);
+                    self.send(PlayerEvent::EndOfQueue, true)?;
+                    self.end_sent = true;
                     return Ok(());
                 }
             }
@@ -334,5 +404,72 @@ impl Worker {
                 thread::sleep(Duration::from_millis(1));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::tests::fixture;
+
+    #[test]
+    fn repeat_uses_the_audible_track_and_replaces_incompatible_buffered_transitions() -> Result<()>
+    {
+        let (producer, _consumer) = rtrb::RingBuffer::new(CAPACITY);
+        let shared = Arc::new(Shared::default());
+        let (_commands, rx) = std::sync::mpsc::channel();
+        let (events, incoming) = std::sync::mpsc::channel();
+        let mut worker = Worker::new(producer, shared.clone(), rx, events, 48_000);
+        let paths = [
+            fixture(48_000, 2, 0.1, 440.0)?,
+            fixture(48_000, 2, 0.1, 880.0)?,
+        ];
+        worker.command(PlayerCommand::LoadPlaylist(
+            paths.into_iter().map(|path| TrackSource { path }).collect(),
+        ))?;
+        worker.command(PlayerCommand::Play(0))?;
+        let transitions = |worker: &mut Worker, count| -> Result<Vec<(usize, f64)>> {
+            let mut segments = Vec::new();
+            for _ in 0..50 {
+                worker.pump()?;
+                for message in incoming.try_iter() {
+                    if let Message::Boundary {
+                        epoch,
+                        event:
+                            PlayerEvent::SegmentStart {
+                                track, start_sec, ..
+                            },
+                        ..
+                    } = message
+                        && epoch == worker.epoch
+                    {
+                        segments.push((track, start_sec));
+                    }
+                }
+                if segments.len() == count {
+                    return Ok(segments);
+                }
+            }
+            Err(format!("не дождались переходов: {segments:?}"))
+        };
+        assert_eq!(transitions(&mut worker, 2)?, [(0, 0.0), (1, 0.0)]);
+        shared.read.store(480, Ordering::Release);
+        let epoch = worker.epoch;
+        worker.command(PlayerCommand::SetRepeat(RepeatMode::Track))?;
+        assert!(worker.epoch > epoch);
+        let repeat = transitions(&mut worker, 2)?;
+        assert_eq!(repeat, [(0, 0.01), (0, 0.0)]);
+
+        worker.command(PlayerCommand::SetRepeat(RepeatMode::Queue))?;
+        let queue = transitions(&mut worker, 3)?;
+        assert_eq!(queue, [(0, 0.01), (1, 0.0), (0, 0.0)]);
+        worker.command(PlayerCommand::SetRepeat(RepeatMode::Off))?;
+        assert_eq!(transitions(&mut worker, 2)?, [(0, 0.01), (1, 0.0)]);
+        for _ in 0..30 {
+            worker.pump()?;
+        }
+        assert!(incoming.try_iter().any(|message| matches!(message,
+            Message::Boundary { event: PlayerEvent::EndOfQueue, epoch, .. } if epoch == worker.epoch)));
+        Ok(())
     }
 }

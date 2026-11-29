@@ -4,7 +4,9 @@ use std::{
 };
 
 use eframe::egui;
-use pslsvt_snd::audio::{AudioEngine, PlayerCommand, PlayerEvent, SpectrumFrame, TrackSource};
+use pslsvt_snd::audio::{
+    AudioEngine, PlayerCommand, PlayerEvent, RepeatMode, SpectrumFrame, TrackSource,
+};
 
 use super::theme;
 use crate::{
@@ -151,6 +153,7 @@ impl Player {
             Ok(engine) => {
                 self.engine = Some(engine);
                 self.send(PlayerCommand::SetVolume(self.state.volume));
+                self.send(PlayerCommand::SetRepeat(self.state.repeat));
                 self.send(PlayerCommand::SetEqEnabled(self.state.eq_enabled));
                 for (index, gain) in self.state.eq_gains.into_iter().enumerate() {
                     if gain != 0.0 {
@@ -243,6 +246,19 @@ impl Player {
         if next != self.state.track && next < self.state.queue.len() {
             self.total = 0.0;
             self.cue(next, 0.0, false);
+        }
+    }
+
+    fn cycle_repeat(&mut self) {
+        let (mode, notice) = match self.state.repeat {
+            RepeatMode::Off => (RepeatMode::Queue, "ПОВТОР · ВСЯ ОЧЕРЕДЬ"),
+            RepeatMode::Queue => (RepeatMode::Track, "ПОВТОР · ТЕКУЩИЙ ТРЕК"),
+            RepeatMode::Track => (RepeatMode::Off, "ПОВТОР · ВЫКЛЮЧЕН"),
+        };
+        if self.engine.is_none() || self.send(PlayerCommand::SetRepeat(mode)) {
+            self.state.repeat = mode;
+            self.dirty = true;
+            self.notify(notice.into());
         }
     }
 
