@@ -4,14 +4,16 @@ use std::{
 };
 
 use eframe::egui;
-use pslsvt_snd::audio::{AudioEngine, PlayerCommand, PlayerEvent, TrackSource};
+use pslsvt_snd::audio::{AudioEngine, PlayerCommand, PlayerEvent, SpectrumFrame, TrackSource};
 
 use super::theme;
 use crate::persist::{self, PlayerState};
 
 mod clock;
+mod eq;
 mod layout;
 mod track_info;
+mod viz;
 mod widgets;
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
@@ -33,6 +35,10 @@ pub struct Player {
     last_save: Instant,
     next_devices: Instant,
     toast: Option<(String, Instant)>,
+    spectrum: SpectrumFrame,
+    animation_start: Instant,
+    glyph_phase: f32,
+    spectrum_read_at: Instant,
     #[cfg(windows)]
     media: Option<super::media::Media>,
 }
@@ -59,6 +65,10 @@ impl Player {
             last_save: Instant::now(),
             next_devices: Instant::now() + DEVICE_INTERVAL,
             toast: None,
+            spectrum: SpectrumFrame::default(),
+            animation_start: Instant::now(),
+            glyph_phase: 0.0,
+            spectrum_read_at: Instant::now(),
             #[cfg(windows)]
             media: match super::media::Media::new(cc) {
                 Ok(media) => Some(media),
@@ -130,6 +140,12 @@ impl Player {
             Ok(engine) => {
                 self.engine = Some(engine);
                 self.send(PlayerCommand::SetVolume(self.state.volume));
+                self.send(PlayerCommand::SetEqEnabled(self.state.eq_enabled));
+                for (index, gain) in self.state.eq_gains.into_iter().enumerate() {
+                    if gain != 0.0 {
+                        self.send(PlayerCommand::SetEqBand(index, gain));
+                    }
+                }
                 self.send(PlayerCommand::SetTrackGain(0.0));
                 self.load_queue();
             }
@@ -399,7 +415,23 @@ impl eframe::App for Player {
             self.save();
         }
         let visible = ctx.input(|input| input.viewport().minimized != Some(true));
-        ctx.request_repaint_after(if self.playing && visible {
+        let animate = visible
+            && (self.layout.now || self.layout.eq_open || ctx.content_rect().width() >= 1000.0);
+        if animate && let Some(engine) = &self.engine {
+            self.spectrum = engine.spectrum();
+            let dt = now
+                .duration_since(self.spectrum_read_at)
+                .as_secs_f32()
+                .min(0.1);
+            let energy =
+                self.spectrum.bands.iter().sum::<f32>() / self.spectrum.bands.len().max(1) as f32;
+            self.glyph_phase =
+                (self.glyph_phase + dt * (3.0 + 34.0 * energy)) % viz::GLYPHS.len() as f32;
+        }
+        self.spectrum_read_at = now;
+        ctx.request_repaint_after(if animate {
+            Duration::from_millis(33)
+        } else if self.playing && visible {
             Duration::from_millis(50)
         } else {
             Duration::from_millis(250)

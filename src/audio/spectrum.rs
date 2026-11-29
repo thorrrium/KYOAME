@@ -79,16 +79,17 @@ impl Analyzer {
         self.last = Some((sample.sequence, sample.epoch, sample.live));
     }
 
-    fn targets(&mut self, sensitivity: f32, monstercat: f32) -> Result<([f32; BANDS], f32)> {
+    fn targets(&mut self, sensitivity: f32, monstercat: f32) -> Result<([f32; BANDS], [f32; 2])> {
         let mut power = [0.0_f32; N / 2 + 1];
-        let mut squares = 0.0;
+        let mut mean_squares = [0.0; 2];
         // Analyze channels separately: opposite-phase stereo must not disappear.
-        for channel in 0..2 {
+        for (channel, mean_square) in mean_squares.iter_mut().enumerate() {
             for i in 0..N {
                 let value = self.history[(self.cursor + i) % N][channel];
-                squares += value * value;
+                *mean_square += value * value;
                 self.input[i] = value * self.window[i];
             }
+            *mean_square /= N as f32;
             self.fft
                 .process_with_scratch(&mut self.input, &mut self.output, &mut self.scratch)
                 .map_err(|e| format!("ошибка FFT: {e}"))?;
@@ -124,7 +125,7 @@ impl Analyzer {
                 }
             }
         }
-        Ok((targets, (squares / (N * 2) as f32).sqrt()))
+        Ok((targets, mean_squares))
     }
 
     fn animate(&mut self, targets: [f32; BANDS], now: f64, dt: f32) {
@@ -191,9 +192,9 @@ impl Spectrum {
                             analyzer.history.fill([0.0; 2]);
                         }
                         let result = analyzer.targets(1.0, 0.0);
-                        let (mut targets, rms, error) = match result {
-                            Ok((targets, rms)) => (targets, rms, None),
-                            Err(error) => ([0.0; BANDS], 0.0, Some(error)),
+                        let (mut targets, mean_squares, error) = match result {
+                            Ok((targets, mean_squares)) => (targets, mean_squares, None),
+                            Err(error) => ([0.0; BANDS], [0.0; 2], Some(error)),
                         };
                         let elapsed = now.duration_since(start).as_secs_f64();
                         if !live {
@@ -215,11 +216,13 @@ impl Spectrum {
                             now.duration_since(previous).as_secs_f32(),
                         );
                         sequence += 1;
+                        let rms = ((mean_squares[0] + mean_squares[1]) * 0.5).sqrt();
                         let frame = SpectrumFrame {
                             bands: analyzer.bands.to_vec(),
                             peaks: analyzer.peaks.to_vec(),
                             rms,
                             vu: vu_level(rms),
+                            vu_stereo: mean_squares.map(|power| vu_level(power.sqrt())),
                             live,
                             sequence,
                             error,
@@ -306,8 +309,10 @@ mod tests {
             for bin in [4, 11, 43, 97, 180] {
                 let mut analyzer = Analyzer::new(rate);
                 tone(&mut analyzer, bin, 0.01, -1.0);
-                let (targets, rms) = analyzer.targets(1.0, 0.0).unwrap();
-                assert!((rms - 0.01 / 2.0_f32.sqrt()).abs() < 1e-6);
+                let (targets, mean_squares) = analyzer.targets(1.0, 0.0).unwrap();
+                for power in mean_squares {
+                    assert!((power.sqrt() - 0.01 / 2.0_f32.sqrt()).abs() < 1e-6);
+                }
                 let expected = 60.0 / 70.0; // -40 dB amplitude in the -100..-30 dB display range.
                 for (i, &(a, b)) in analyzer.ranges.iter().enumerate() {
                     if (a..=b).contains(&bin) {
@@ -326,12 +331,13 @@ mod tests {
     #[test]
     fn silence_sensitivity_monstercat_and_one_channel_rms() {
         let mut analyzer = Analyzer::new(48_000);
-        let (silent, rms) = analyzer.targets(1.0, 0.0).unwrap();
+        let (silent, mean_squares) = analyzer.targets(1.0, 0.0).unwrap();
         assert_eq!(silent, [0.0; BANDS]);
-        assert_eq!(rms, 0.0);
+        assert_eq!(mean_squares, [0.0; 2]);
         tone(&mut analyzer, 43, 0.01, 0.0);
-        let (base, rms) = analyzer.targets(1.0, 0.0).unwrap();
-        assert!((rms - 0.005).abs() < 1e-6);
+        let (base, mean_squares) = analyzer.targets(1.0, 0.0).unwrap();
+        assert!((mean_squares[0].sqrt() - 0.01 / 2.0_f32.sqrt()).abs() < 1e-6);
+        assert_eq!(mean_squares[1], 0.0);
         let (half, _) = analyzer.targets(0.5, 0.0).unwrap();
         let (spread, _) = analyzer.targets(1.0, 100.0).unwrap();
         for i in 0..BANDS {
@@ -373,9 +379,9 @@ mod tests {
                 epoch,
                 live,
             });
-            let (targets, rms) = analyzer.targets(1.0, 0.0).unwrap();
+            let (targets, mean_squares) = analyzer.targets(1.0, 0.0).unwrap();
             assert_eq!(targets, [0.0; BANDS]);
-            assert_eq!(rms, 0.0);
+            assert_eq!(mean_squares, [0.0; 2]);
         }
     }
 

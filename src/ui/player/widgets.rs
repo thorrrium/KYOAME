@@ -84,6 +84,16 @@ pub(super) fn icon(painter: &Painter, center: Pos2, icon: Icon, color: Color32) 
 }
 
 pub(super) fn button(ui: &mut Ui, p: Palette, title: &str, selected: bool) -> Response {
+    button_with_height(ui, p, title, selected, 28.0)
+}
+
+pub(super) fn button_with_height(
+    ui: &mut Ui,
+    p: Palette,
+    title: &str,
+    selected: bool,
+    height: f32,
+) -> Response {
     let font = if title.is_ascii() {
         pixel_font(9.0)
     } else {
@@ -98,7 +108,7 @@ pub(super) fn button(ui: &mut Ui, p: Palette, title: &str, selected: bool) -> Re
                 p.bg
             })
             .stroke(Stroke::new(1.0, if selected { p.acc } else { p.line }))
-            .min_size(vec2(0.0, 28.0)),
+            .min_size(vec2(0.0, height)),
     )
 }
 
@@ -200,32 +210,28 @@ pub(super) fn cover(ui: &mut Ui, p: Palette, side: f32, loaded: bool, sense: Sen
     response
 }
 
-pub(super) fn spectrum(ui: &mut Ui, p: Palette, size: egui::Vec2, mini: bool) -> Response {
-    let (rect, response) =
-        ui.allocate_exact_size(size, if mini { Sense::click() } else { Sense::hover() });
-    ui.painter().rect_filled(rect, 0, p.bg);
-    border(
-        ui.painter(),
-        rect,
-        if response.hovered() && mini {
-            p.acc
-        } else {
-            p.line
-        },
-    );
-    let inner = rect.shrink(if mini { 4.0 } else { 10.0 });
-    let bands = if mini { 32 } else { 40 };
-    let step = inner.width() / bands as f32;
-    for index in 0..bands {
-        let left = inner.left() + index as f32 * step;
-        let height = if mini { 2.0 } else { 3.0 };
-        let bar = Rect::from_min_max(
-            pos2(left, inner.bottom() - height),
-            pos2(left + (step - 2.0).max(1.0), inner.bottom()),
+pub(super) fn volume_dither(ui: &Ui, p: Palette, rect: Rect, volume: f32) {
+    const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    let painter = ui.painter().with_clip_rect(rect);
+    let start = rect.min.round();
+    for x in (0..rect.width() as usize).step_by(3) {
+        painter.rect_filled(
+            Rect::from_min_size(start + vec2(x as f32, 0.0), vec2(1.0, 16.0)),
+            0,
+            p.line,
         );
-        ui.painter().rect_filled(bar, 0, p.line);
     }
-    response
+    for y in 0..16 {
+        for x in 0..(rect.width() * volume).round() as usize {
+            if f32::from(BAYER[y % 4][x % 4]) / 16.0 < volume.max(0.08) {
+                painter.rect_filled(
+                    Rect::from_min_size(start + vec2(x as f32, y as f32), vec2(1.0, 1.0)),
+                    0,
+                    p.acc,
+                );
+            }
+        }
+    }
 }
 
 pub(super) fn segments(

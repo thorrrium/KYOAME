@@ -12,6 +12,26 @@ pub struct PlayerState {
     pub device: Option<String>,
     pub palette: usize,
     pub scale: Option<u8>,
+    pub eq_gains: [f32; 10],
+    pub eq_enabled: bool,
+    pub spectrum_mode: SpectrumMode,
+    pub background_spectrum: BackgroundSpectrum,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
+pub enum SpectrumMode {
+    #[default]
+    Bars,
+    Glyphs,
+    Step,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
+pub enum BackgroundSpectrum {
+    Off,
+    #[default]
+    NowPlaying,
+    Everywhere,
 }
 
 impl Default for PlayerState {
@@ -24,6 +44,10 @@ impl Default for PlayerState {
             device: None,
             palette: 0,
             scale: None,
+            eq_gains: [0.0; 10],
+            eq_enabled: true,
+            spectrum_mode: SpectrumMode::default(),
+            background_spectrum: BackgroundSpectrum::default(),
         }
     }
 }
@@ -44,6 +68,7 @@ pub fn load() -> io::Result<PlayerState> {
     state.track = state.track.min(state.queue.len().saturating_sub(1));
     state.position = state.position.max(0.0);
     state.volume = state.volume.clamp(0.0, 1.0);
+    state.eq_gains = state.eq_gains.map(|gain| gain.clamp(-12.0, 12.0));
     Ok(state)
 }
 

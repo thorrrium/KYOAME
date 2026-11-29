@@ -75,6 +75,8 @@ pub struct SpectrumFrame {
     pub rms: f32,
     /// Normalized VU level; red begins at 0.75.
     pub vu: f32,
+    /// Left and right normalized VU levels at the same point as `vu`.
+    pub vu_stereo: [f32; 2],
     pub live: bool,
     pub sequence: u64,
     pub error: Option<String>,

@@ -1,15 +1,23 @@
-use std::{collections::HashSet, path::PathBuf, time::Instant};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use eframe::egui::{
     self, Align, Align2, Event, FontId, Key, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
 };
 
 use super::{Player, time_label, track_title};
-use crate::ui::theme::{self, PALETTES, Palette, label_font, pixel_font};
+use crate::{
+    persist::{BackgroundSpectrum, SpectrumMode},
+    ui::theme::{self, PALETTES, Palette, label_font, pixel_font},
+};
 
 use super::{
     clock::Clock,
     track_info::TrackInfo,
+    viz,
     widgets::{self, Icon, border, button, cover, icon_button, label, labeled_icon, trim},
 };
 
@@ -23,7 +31,8 @@ const SEARCH: &str = "library-search";
 pub(super) struct Layout {
     pub(super) track_info: TrackInfo,
     clock: Clock,
-    now: bool,
+    pub(super) now: bool,
+    pub(super) eq_open: bool,
     side: bool,
     queue: bool,
     settings: bool,
@@ -34,6 +43,7 @@ pub(super) struct Layout {
     visible: Vec<usize>,
     selected: Option<usize>,
     mute_restore: Option<f32>,
+    volume_osd_until: Option<Instant>,
     favorites: HashSet<PathBuf>,
     last_title: String,
     title_since: Option<Instant>,
@@ -137,6 +147,10 @@ impl Player {
         if self.layout.settings {
             self.settings(&ctx, p, screen);
         }
+        if self.layout.eq_open {
+            self.equalizer(&ctx, p, screen);
+        }
+        self.volume_osd(&ctx, p, screen);
         self.draw_toast(&ctx, p, screen);
     }
 
@@ -162,6 +176,8 @@ impl Player {
                     self.layout.search.clear();
                 } else if self.layout.settings {
                     self.layout.settings = false;
+                } else if self.layout.eq_open {
+                    self.layout.eq_open = false;
                 } else if self.layout.side || self.layout.queue {
                     self.layout.side = false;
                     self.layout.queue = false;
@@ -257,9 +273,14 @@ impl Player {
         self.dirty = true;
     }
 
-    fn set_volume(&mut self, value: f32) {
+    pub(super) fn set_volume(&mut self, value: f32) {
+        let value = value.clamp(0.0, 1.0);
+        if self.state.volume == value {
+            return;
+        }
         self.layout.mute_restore = None;
-        self.state.volume = value.clamp(0.0, 1.0);
+        self.layout.volume_osd_until = Some(Instant::now() + Duration::from_secs(2));
+        self.state.volume = value;
         self.send(pslsvt_snd::audio::PlayerCommand::SetVolume(
             self.state.volume,
         ));
@@ -721,6 +742,7 @@ impl Player {
                         } else {
                             label(ui, p, "Выбери трек в библиотеке", 11.0);
                         }
+                        viz::glyph_line(ui, p, &self.spectrum.bands, self.glyph_phase as usize);
                     };
                     if width >= 365.0 {
                         ui.horizontal_top(|ui| {
@@ -736,14 +758,44 @@ impl Player {
                     horizontal_line(ui, ui.cursor().top(), p);
                     ui.add_space(7.0);
                     ui.horizontal_wrapped(|ui| {
-                        label(ui, p, "ВИЗУАЛИЗАТОР", 11.0);
-                        ui.add_enabled_ui(false, |ui| {
-                            for mode in ["БАРЫ", "ГЛИФЫ", "ШАГ"] {
-                                button(ui, p, mode, mode == "БАРЫ");
+                        let status = if self.spectrum.live {
+                            "LIVE · ЧЕСТНЫЕ ДАННЫЕ"
+                        } else if self.spectrum.error.is_some() || self.engine.is_none() {
+                            "СПЕКТР НЕДОСТУПЕН"
+                        } else {
+                            "DEMO · СИНТЕЗ"
+                        };
+                        label(ui, p, format!("ВИЗУАЛИЗАТОР · {status}"), 11.0);
+                        for (title, mode) in [
+                            ("БАРЫ", SpectrumMode::Bars),
+                            ("ГЛИФЫ", SpectrumMode::Glyphs),
+                            ("ШАГ", SpectrumMode::Step),
+                        ] {
+                            if button(ui, p, title, mode == self.state.spectrum_mode).clicked() {
+                                self.state.spectrum_mode = mode;
+                                self.dirty = true;
                             }
-                        });
+                        }
+                        let background = self.state.background_spectrum != BackgroundSpectrum::Off;
+                        if button(ui, p, "ФОН-ЭКВАЛАЙЗЕР", background)
+                            .on_hover_text("Фоновый эффект появится на стадии 9")
+                            .clicked()
+                        {
+                            self.state.background_spectrum = if background {
+                                BackgroundSpectrum::Off
+                            } else {
+                                BackgroundSpectrum::NowPlaying
+                            };
+                            self.dirty = true;
+                        }
                     });
-                    widgets::spectrum(ui, p, vec2(ui.available_width(), 240.0), false);
+                    viz::spectrum(
+                        ui,
+                        p,
+                        &self.spectrum,
+                        self.state.spectrum_mode,
+                        (self.animation_start.elapsed().as_millis() / 90) as usize,
+                    );
                 });
             });
     }
@@ -858,7 +910,7 @@ impl Player {
                                     .max(12.0);
                             self.seek_control(ui, p, seek_width, 12.0);
                             if mini_width > 0.0
-                                && widgets::spectrum(ui, p, vec2(mini_width, 40.0), true)
+                                && viz::mini(ui, p, mini_width, &self.spectrum)
                                     .on_hover_text("Сейчас звучит")
                                     .clicked()
                             {
@@ -889,11 +941,11 @@ impl Player {
                                 self.layout.output = true;
                             }
                             if width >= 420.0
-                                && button(ui, p, "EQ", false)
+                                && button(ui, p, "EQ", self.layout.eq_open)
                                     .on_hover_text("Эквалайзер")
                                     .clicked()
                             {
-                                self.notify("ЭКВАЛАЙЗЕР · ПОЯВИТСЯ НА СЛЕДУЮЩЕЙ СТАДИИ".into());
+                                self.layout.eq_open = !self.layout.eq_open;
                             }
                         });
                     },
@@ -1075,9 +1127,67 @@ impl Player {
                                 }
                             }
                         });
+                        label(ui, p, "ФОН-ЭКВАЛАЙЗЕР", 12.0);
+                        let current = self.state.background_spectrum;
+                        let modes = [
+                            ("Только «Сейчас звучит»", BackgroundSpectrum::NowPlaying),
+                            ("Везде", BackgroundSpectrum::Everywhere),
+                            ("Выкл", BackgroundSpectrum::Off),
+                        ];
+                        let current_label = match current {
+                            BackgroundSpectrum::NowPlaying => modes[0].0,
+                            BackgroundSpectrum::Everywhere => modes[1].0,
+                            BackgroundSpectrum::Off => modes[2].0,
+                        };
+                        egui::ComboBox::from_id_salt("background-spectrum")
+                            .selected_text(current_label)
+                            .show_ui(ui, |ui| {
+                                for (title, mode) in modes {
+                                    ui.selectable_value(
+                                        &mut self.state.background_spectrum,
+                                        mode,
+                                        title,
+                                    );
+                                }
+                            })
+                            .response
+                            .on_hover_text("Фоновый эффект появится на стадии 9");
+                        self.dirty |= current != self.state.background_spectrum;
                     });
             });
         });
+    }
+
+    fn volume_osd(&self, ctx: &egui::Context, p: Palette, screen: Rect) {
+        let Some(remaining) = self
+            .layout
+            .volume_osd_until
+            .and_then(|until| until.checked_duration_since(Instant::now()))
+        else {
+            return;
+        };
+        ctx.request_repaint_after(remaining);
+        egui::Area::new(egui::Id::unique("volume-osd"))
+            .order(egui::Order::Tooltip)
+            .interactable(false)
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -BAR - 22.0))
+            .show(ctx, |ui| {
+                panel(p, 14, 10).show(ui, |ui| {
+                    let width = 220.0_f32.min((screen.width() - 36.0).max(1.0));
+                    let volume = self.state.volume;
+                    let caption = if self.layout.mute_restore.is_some() {
+                        "БЕЗ ЗВУКА".into()
+                    } else {
+                        format!("{:.0}%", volume * 100.0)
+                    };
+                    ui.vertical_centered(|ui| {
+                        ui.set_width(width);
+                        label(ui, p, caption, 11.0);
+                        let (rect, _) = ui.allocate_exact_size(vec2(width, 16.0), Sense::hover());
+                        widgets::volume_dither(ui, p, rect, volume);
+                    });
+                });
+            });
     }
 
     fn draw_toast(&self, ctx: &egui::Context, p: Palette, screen: Rect) {
