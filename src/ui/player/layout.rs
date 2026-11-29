@@ -17,6 +17,7 @@ use crate::{
 
 use super::{
     clock::Clock,
+    effects::EffectFrame,
     track_info::TrackInfo,
     viz,
     widgets::{self, Icon, border, button, cover, icon_button, label, labeled_icon},
@@ -87,6 +88,29 @@ impl Player {
         self.prepare_cover(&ctx, p);
 
         let screen = ui.max_rect();
+        let optics = self.effects.as_ref().map(|effects| {
+            let data = EffectFrame::new(
+                &self.state,
+                p,
+                screen.size(),
+                ctx.pixels_per_point(),
+                self.animation_start.elapsed().as_secs_f32(),
+                self.layout.now,
+                &self.spectrum.bands,
+            );
+            effects.background(&ctx, screen, &data);
+            data
+        });
+        let mut shell = p;
+        if optics.is_some() {
+            let opacity = if !self.layout.now && self.state.library_rain == LibraryRain::Quiet {
+                0.92
+            } else {
+                0.82
+            };
+            shell.pan = p.pan.gamma_multiply(opacity);
+            shell.bg = p.bg.gamma_multiply(opacity);
+        }
         let width = screen.width();
         let wide_side = width >= 880.0;
         let wide_queue = width >= 1180.0;
@@ -99,30 +123,30 @@ impl Player {
 
         egui::Panel::top("top")
             .exact_size(TOP)
-            .frame(panel(p, 12, 0))
+            .frame(panel(shell, 12, 0))
             .show(ui, |ui| self.top(ui, p, width));
         egui::Panel::bottom("bar")
             .exact_size(BAR)
-            .frame(panel(p, 0, 0))
+            .frame(panel(shell, 0, 0))
             .show(ui, |ui| self.bar(ui, p, width));
 
         if wide_side {
             egui::Panel::left("sidebar")
                 .exact_size(SIDE)
-                .frame(panel(p, 10, 14))
+                .frame(panel(shell, 10, 14))
                 .show(ui, |ui| self.side(ui, p));
         }
         if wide_queue {
             egui::Panel::right("queue")
                 .exact_size(QUEUE)
-                .frame(panel(p, 12, 14))
+                .frame(panel(shell, 12, 14))
                 .show(ui, |ui| self.queue(ui, p));
         }
         let margin = if wide_queue { 22 } else { 14 };
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
-                    .fill(p.bg)
+                    .fill(shell.bg)
                     .inner_margin(egui::Margin::symmetric(margin, 18)),
             )
             .show(ui, |ui| {
@@ -160,6 +184,9 @@ impl Player {
         self.volume_osd(&ctx, p, screen);
         self.catalog_dialogs(&ctx, p);
         self.draw_toast(&ctx, p, screen);
+        if let (Some(effects), Some(data)) = (&self.effects, optics) {
+            effects.overlay(&ctx, screen, &data);
+        }
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -679,10 +706,7 @@ impl Player {
                             }
                         }
                         let background = self.state.background_spectrum != BackgroundSpectrum::Off;
-                        if button(ui, p, "ФОН-ЭКВАЛАЙЗЕР", background)
-                            .on_hover_text("Фоновый эффект появится на стадии 9")
-                            .clicked()
-                        {
+                        if button(ui, p, "ФОН-ЭКВАЛАЙЗЕР", background).clicked() {
                             self.state.background_spectrum = if background {
                                 BackgroundSpectrum::Off
                             } else {
@@ -1000,6 +1024,7 @@ impl Player {
                 egui::CollapsingHeader::new("БИБЛИОТЕКА")
                     .default_open(true)
                     .show(ui, |ui| self.library_settings(ui, p));
+                self.optics_settings(ui, p);
                 egui::CollapsingHeader::new("ИНТЕРФЕЙС")
                     .default_open(!self.layout.output)
                     .show(ui, |ui| {
@@ -1036,9 +1061,7 @@ impl Player {
                                         title,
                                     );
                                 }
-                            })
-                            .response
-                            .on_hover_text("Фоновый эффект появится на стадии 9");
+                            });
                         self.dirty |= current != self.state.background_spectrum;
                         label(ui, p, "ДОЖДЬ В БИБЛИОТЕКЕ", 12.0);
                         for (title, mode) in [

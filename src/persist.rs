@@ -21,6 +21,7 @@ pub struct PlayerState {
     pub normalize_preamp: f32,
     pub repeat: RepeatMode,
     pub library_rain: LibraryRain,
+    pub optics: Optics,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
@@ -29,6 +30,80 @@ pub enum LibraryRain {
     Quiet,
     Full,
     Off,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
+pub enum RainSet {
+    #[default]
+    Mixed,
+    Kana,
+    Kanji,
+    Latin,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(default)]
+pub struct Optics {
+    pub grid: bool,
+    pub rain: bool,
+    pub rain_set: RainSet,
+    pub rain_speed: u8,
+    pub rain_density: u8,
+    pub rain_brightness: u8,
+    pub rain_trail: u8,
+    pub scan: f32,
+    pub grain: bool,
+    pub vignette: bool,
+    pub retrace: bool,
+    pub film: u8,
+    pub bands: u8,
+    pub fps: u8,
+    pub gravity: u8,
+    pub spread: u8,
+    pub sensitivity: u16,
+    pub depth: u8,
+}
+
+impl Default for Optics {
+    fn default() -> Self {
+        Self {
+            grid: true,
+            rain: true,
+            rain_set: RainSet::Mixed,
+            rain_speed: 9,
+            rain_density: 85,
+            rain_brightness: 100,
+            rain_trail: 12,
+            scan: 1.0,
+            grain: true,
+            vignette: true,
+            retrace: true,
+            film: 1,
+            bands: 40,
+            fps: 30,
+            gravity: 25,
+            spread: 0,
+            sensitivity: 100,
+            depth: 34,
+        }
+    }
+}
+
+impl Optics {
+    fn clamp(&mut self) {
+        self.rain_speed = self.rain_speed.clamp(1, 20);
+        self.rain_density = self.rain_density.clamp(10, 100);
+        self.rain_brightness = self.rain_brightness.clamp(20, 100);
+        self.rain_trail = self.rain_trail.clamp(4, 26);
+        self.scan = self.scan.clamp(0.0, 2.0);
+        self.film = self.film.min(100);
+        self.bands = self.bands.clamp(16, 64);
+        self.fps = self.fps.clamp(10, 60);
+        self.gravity = self.gravity.clamp(1, 100);
+        self.spread = self.spread.min(100);
+        self.sensitivity = self.sensitivity.clamp(50, 200);
+        self.depth = self.depth.clamp(12, 60);
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
@@ -65,6 +140,7 @@ impl Default for PlayerState {
             normalize_preamp: 0.0,
             repeat: RepeatMode::Off,
             library_rain: LibraryRain::default(),
+            optics: Optics::default(),
         }
     }
 }
@@ -87,6 +163,7 @@ pub fn load() -> io::Result<PlayerState> {
     state.volume = state.volume.clamp(0.0, 1.0);
     state.eq_gains = state.eq_gains.map(|gain| gain.clamp(-12.0, 12.0));
     state.normalize_preamp = state.normalize_preamp.clamp(-6.0, 6.0);
+    state.optics.clamp();
     Ok(state)
 }
 

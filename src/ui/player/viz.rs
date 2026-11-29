@@ -2,11 +2,88 @@ use eframe::egui::{Align2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 use pslsvt_snd::audio::SpectrumFrame;
 
 use crate::{
-    persist::SpectrumMode,
+    persist::{Optics, SpectrumMode},
     ui::theme::{Palette, label_font, pixel_font},
 };
 
 use super::widgets::border;
+
+#[derive(Default)]
+pub(super) struct DisplaySpectrum {
+    targets: Vec<f32>,
+    levels: Vec<f32>,
+}
+
+impl DisplaySpectrum {
+    pub(super) fn update(
+        &mut self,
+        mut frame: SpectrumFrame,
+        optics: &Optics,
+        dt: f32,
+    ) -> SpectrumFrame {
+        if frame.bands.is_empty() || frame.peaks.is_empty() {
+            self.targets.clear();
+            self.levels.clear();
+            return frame;
+        }
+        let count = usize::from(optics.bands);
+        resize_bands(&mut frame.bands, count);
+        resize_bands(&mut frame.peaks, count);
+        let sensitivity = f32::from(optics.sensitivity) / 100.0;
+        for level in frame.bands.iter_mut().chain(&mut frame.peaks) {
+            *level = (*level * sensitivity).clamp(0.0, 1.0);
+        }
+        if optics.spread > 0 {
+            let factor = 0.3 + f32::from(optics.spread) / 100.0 * 0.4;
+            spread(&mut frame.bands, factor);
+            spread(&mut frame.peaks, factor);
+        }
+        if self.targets.len() == count && optics.gravity != 25 {
+            let relative_gravity = f32::from(optics.gravity) / 25.0;
+            for (index, value) in frame.bands.iter_mut().enumerate() {
+                let target = *value;
+                let delta = target - self.targets[index];
+                let previous = self.levels[index];
+                *value = if relative_gravity < 1.0 && target < previous {
+                    target.max(previous - f32::from(optics.gravity) / 100.0 * 2.2 * dt)
+                } else if relative_gravity > 1.0 && delta <= 0.0 {
+                    target.min((previous + delta * relative_gravity).max(0.0))
+                } else {
+                    target
+                };
+                self.targets[index] = target;
+                self.levels[index] = *value;
+                frame.peaks[index] = frame.peaks[index].max(*value);
+            }
+        } else {
+            self.targets.clone_from(&frame.bands);
+            self.levels.clone_from(&frame.bands);
+        }
+        frame
+    }
+}
+
+fn resize_bands(bands: &mut Vec<f32>, count: usize) {
+    if bands.len() == count {
+        return;
+    }
+    let source = std::mem::take(bands);
+    let length = source.len();
+    bands.extend((0..count).map(|index| {
+        let first = index * length / count;
+        let end = ((index + 1) * length).div_ceil(count);
+        source[first..end].iter().copied().fold(0.0, f32::max)
+    }));
+}
+
+fn spread(levels: &mut [f32], factor: f32) {
+    for i in 0..levels.len() - 1 {
+        levels[i + 1] = levels[i + 1].max(levels[i] * factor);
+    }
+    for i in (1..levels.len()).rev() {
+        levels[i - 1] = levels[i - 1].max(levels[i] * factor);
+    }
+}
 
 pub(super) const GLYPHS: &[char] = &[
     'ア', 'イ', 'ウ', 'エ', 'オ', 'カ', 'キ', 'ク', 'ケ', 'コ', 'サ', 'シ', 'ス', 'セ', 'ソ', 'タ',
@@ -194,4 +271,42 @@ fn band_color(p: Palette, level: f32) -> eframe::egui::Color32 {
     } else {
         p.acc
     }
+}
+
+#[cfg(test)]
+#[test]
+fn display_optics_preserve_defaults_and_apply_band_count_sensitivity_and_spread() {
+    let mut display = DisplaySpectrum::default();
+    let frame = SpectrumFrame {
+        bands: vec![0.0; 40],
+        peaks: vec![0.0; 40],
+        ..Default::default()
+    };
+    let mut sample = frame;
+    sample.bands[12] = 0.5;
+    sample.peaks[12] = 0.6;
+    let default = display.update(sample.clone(), &Optics::default(), 0.03);
+    assert_eq!(default.bands, sample.bands);
+    assert_eq!(default.peaks, sample.peaks);
+    let optics = Optics {
+        bands: 64,
+        sensitivity: 160,
+        spread: 100,
+        ..Optics::default()
+    };
+    let changed = display.update(sample, &optics, 0.03);
+    assert_eq!(changed.bands.len(), 64);
+    assert!(
+        changed
+            .bands
+            .iter()
+            .all(|&level| (0.0..=1.0).contains(&level))
+    );
+    assert!(
+        changed
+            .bands
+            .iter()
+            .any(|&level| (level - 0.8).abs() < 1e-6)
+    );
+    assert!(changed.bands.iter().filter(|&&level| level > 0.01).count() > 3);
 }

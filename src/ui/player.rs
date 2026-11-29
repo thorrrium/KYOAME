@@ -15,8 +15,10 @@ use crate::{
 };
 
 mod clock;
+mod effects;
 mod eq;
 mod layout;
+mod optics_settings;
 mod queue_edit;
 mod track_info;
 mod viz;
@@ -51,6 +53,8 @@ pub struct Player {
     scan_progress: Option<(usize, usize)>,
     track_gain: f32,
     recent_track: Option<PathBuf>,
+    effects: Option<effects::Effects>,
+    display_spectrum: viz::DisplaySpectrum,
     #[cfg(windows)]
     media: Option<super::media::Media>,
 }
@@ -64,6 +68,7 @@ impl Player {
             Err(error) => (PlayerState::default(), Some(error)),
         };
         let mut player = Self::with_state(state);
+        player.effects = cc.wgpu_render_state.as_ref().map(effects::Effects::new);
         player.devices = AudioEngine::devices();
         #[cfg(windows)]
         {
@@ -120,6 +125,8 @@ impl Player {
             scan_progress: None,
             track_gain: 0.0,
             recent_track: None,
+            effects: None,
+            display_spectrum: viz::DisplaySpectrum::default(),
             #[cfg(windows)]
             media: None,
         }
@@ -593,21 +600,41 @@ impl eframe::App for Player {
         }
         let visible = ctx.input(|input| input.viewport().minimized != Some(true));
         let animate = visible
-            && (self.layout.now || self.layout.eq_open || ctx.content_rect().width() >= 1000.0);
-        if animate && let Some(engine) = &self.engine {
-            self.spectrum = engine.spectrum();
-            let dt = now
-                .duration_since(self.spectrum_read_at)
-                .as_secs_f32()
-                .min(0.1);
+            && self.effects.is_some()
+            && effects::animation_active(&self.state, self.layout.now);
+        let show_spectrum = visible
+            && self.engine.is_some()
+            && (self.layout.now
+                || self.layout.eq_open
+                || ctx.content_rect().width() >= 1000.0
+                || effects::background_enabled(&self.state, self.layout.now));
+        let spectrum_interval = Duration::from_secs_f32(1.0 / f32::from(self.state.optics.fps));
+        let since_spectrum = now.duration_since(self.spectrum_read_at);
+        if show_spectrum
+            && (since_spectrum >= spectrum_interval || self.spectrum.bands.is_empty())
+            && let Some(engine) = &self.engine
+        {
+            let dt = since_spectrum.as_secs_f32().min(0.1);
+            self.spectrum = self
+                .display_spectrum
+                .update(engine.spectrum(), &self.state.optics, dt);
+            let late = since_spectrum.saturating_sub(spectrum_interval);
+            self.spectrum_read_at = now - late.min(spectrum_interval / 2);
             let energy =
                 self.spectrum.bands.iter().sum::<f32>() / self.spectrum.bands.len().max(1) as f32;
             self.glyph_phase =
                 (self.glyph_phase + dt * (3.0 + 34.0 * energy)) % viz::GLYPHS.len() as f32;
         }
-        self.spectrum_read_at = now;
+        if !visible && !self.spectrum.bands.is_empty() {
+            self.spectrum = SpectrumFrame::default();
+            self.display_spectrum = viz::DisplaySpectrum::default();
+        }
         ctx.request_repaint_after(if animate {
-            Duration::from_millis(33)
+            Duration::from_millis(16)
+        } else if show_spectrum {
+            spectrum_interval
+                .saturating_sub(now.duration_since(self.spectrum_read_at))
+                .max(Duration::from_millis(1))
         } else if self.playing && visible {
             Duration::from_millis(50)
         } else {
@@ -616,7 +643,12 @@ impl eframe::App for Player {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.draw(ui);
+        if ui
+            .ctx()
+            .input(|input| input.viewport().minimized != Some(true))
+        {
+            self.draw(ui);
+        }
     }
 
     fn on_exit(&mut self) {
