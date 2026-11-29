@@ -51,6 +51,7 @@ pub(super) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>)> {
     let artist = tags().find_map(|tag| tag.artist().map(|v| v.into_owned()));
     let album = tags().find_map(|tag| tag.album().map(|v| v.into_owned()));
     let year = tags().find_map(Accessor::year);
+    let track_number = tags().find_map(Accessor::track);
     let tag_number = |key| tags().find_map(|tag| tag.get_string(&key).and_then(number));
     let pictures = || tags().flat_map(|tag| tag.pictures());
     let cover = pictures()
@@ -66,6 +67,8 @@ pub(super) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>)> {
             artist,
             album,
             year,
+            number: track_number,
+            bitrate: file.properties().audio_bitrate(),
             duration: (duration > 0.0).then_some(duration),
             glyph: glyph.to_string(),
             embedded: cover.is_some(),

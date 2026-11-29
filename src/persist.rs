@@ -20,6 +20,15 @@ pub struct PlayerState {
     pub normalize_volume: bool,
     pub normalize_preamp: f32,
     pub repeat: RepeatMode,
+    pub library_rain: LibraryRain,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
+pub enum LibraryRain {
+    #[default]
+    Quiet,
+    Full,
+    Off,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
@@ -55,6 +64,7 @@ impl Default for PlayerState {
             normalize_volume: false,
             normalize_preamp: 0.0,
             repeat: RepeatMode::Off,
+            library_rain: LibraryRain::default(),
         }
     }
 }

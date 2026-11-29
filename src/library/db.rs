@@ -7,7 +7,7 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{Result, Snapshot, Track, covers, tags, title_from_path};
+use super::{Playlist, Result, Snapshot, Track, covers, tags, title_from_path};
 
 pub(super) trait ExecuteCached {
     fn execute_cached(&self, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<usize>;
@@ -28,7 +28,7 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let db = Connection::open(path)?;
+    let mut db = Connection::open(path)?;
     db.busy_timeout(Duration::from_secs(3))?;
     db.execute_batch(
         "
@@ -60,6 +60,18 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
         );
     ",
     )?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? == 0 {
+        tx.execute_batch(
+            "
+            ALTER TABLE tracks ADD COLUMN number INTEGER;
+            ALTER TABLE tracks ADD COLUMN bitrate INTEGER;
+            ALTER TABLE tracks ADD COLUMN added INTEGER NOT NULL DEFAULT 0;
+            PRAGMA user_version = 1;
+        ",
+        )?;
+    }
+    tx.commit()?;
     Ok(db)
 }
 
@@ -72,7 +84,7 @@ pub(super) fn folders(db: &Connection) -> Result<Vec<PathBuf>> {
 pub(super) fn read_snapshot(db: &Connection) -> Result<Snapshot> {
     let mut statement = db.prepare("
         SELECT path, title, artist, album, year, duration, glyph, cover IS NOT NULL,
-               missing, tag_error, replay_gain, replay_peak, lufs, peak, analysis_error
+               missing, tag_error, replay_gain, replay_peak, lufs, peak, analysis_error, number, bitrate
         FROM tracks WHERE manual OR EXISTS (SELECT 1 FROM folder_tracks WHERE folder_tracks.path = tracks.path)
         ORDER BY title COLLATE NOCASE, path
     ")?;
@@ -93,6 +105,8 @@ pub(super) fn read_snapshot(db: &Connection) -> Result<Snapshot> {
             lufs: row.get(12)?,
             peak: row.get(13)?,
             analysis_error: row.get(14)?,
+            number: row.get(15)?,
+            bitrate: row.get(16)?,
         })
     })?;
     let tracks = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -102,7 +116,50 @@ pub(super) fn read_snapshot(db: &Connection) -> Result<Snapshot> {
     let mut statement = db.prepare("SELECT glyph, pixels FROM glyph_covers")?;
     let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let glyphs = rows.collect::<rusqlite::Result<_>>()?;
-    Ok(Snapshot::new(tracks, folders(db)?, favorites, glyphs))
+    let mut snapshot = Snapshot::new(tracks, folders(db)?, favorites, glyphs);
+    snapshot.playlists = playlists(db)?;
+    snapshot.recent = paths(
+        db,
+        "SELECT path FROM recent ORDER BY played DESC, rowid DESC LIMIT 100",
+    )?;
+    snapshot.added = paths(
+        db,
+        "SELECT path FROM tracks
+        WHERE manual OR EXISTS (SELECT 1 FROM folder_tracks WHERE folder_tracks.path = tracks.path)
+        ORDER BY added DESC, rowid DESC LIMIT 100",
+    )?;
+    Ok(snapshot)
+}
+
+fn paths(db: &Connection, sql: &str) -> Result<Vec<PathBuf>> {
+    let mut statement = db.prepare(sql)?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn playlists(db: &Connection) -> Result<Vec<Playlist>> {
+    let mut statement = db.prepare("
+        SELECT p.id, p.name, t.path FROM playlists p LEFT JOIN playlist_tracks t ON t.playlist = p.id
+        ORDER BY p.name COLLATE NOCASE, p.id, t.position
+    ")?;
+    let mut rows = statement.query([])?;
+    let mut playlists: Vec<Playlist> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id = row.get(0)?;
+        if playlists.last().is_none_or(|p| p.id != id) {
+            playlists.push(Playlist {
+                id,
+                name: row.get(1)?,
+                tracks: Vec::new(),
+            });
+        }
+        if let (Some(playlist), Some(path)) =
+            (playlists.last_mut(), row.get::<_, Option<String>>(2)?)
+        {
+            playlist.tracks.push(PathBuf::from(path));
+        }
+    }
+    Ok(playlists)
 }
 
 fn cache_glyph(db: &Connection, glyph: &str) -> Result<()> {
@@ -160,7 +217,7 @@ pub(super) fn update_path(db: &Connection, path: &Path, manual: bool, force: boo
     if !force
         && db.execute_cached(
             "
-        UPDATE tracks SET manual = manual OR ?3, missing = 0 WHERE path = ?1 AND stamp = ?2
+        UPDATE tracks SET manual = manual OR ?3, missing = 0 WHERE path = ?1 AND stamp = ?2 AND added != 0
     ",
             params![path_key, stamp, manual],
         )? > 0
@@ -187,8 +244,8 @@ pub(super) fn update_path(db: &Connection, path: &Path, manual: bool, force: boo
     db.execute_cached(
         "
         INSERT INTO tracks(path, stamp, title, artist, album, year, duration, glyph, cover, manual,
-                           tag_error, replay_gain, replay_peak)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                           tag_error, replay_gain, replay_peak, number, bitrate, added)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16, unixepoch('subsec') * 1000)
         ON CONFLICT(path) DO UPDATE SET
             lufs = CASE WHEN stamp = excluded.stamp AND NOT ?14 THEN lufs END,
             peak = CASE WHEN stamp = excluded.stamp AND NOT ?14 THEN peak END,
@@ -198,7 +255,9 @@ pub(super) fn update_path(db: &Connection, path: &Path, manual: bool, force: boo
             album = excluded.album, year = excluded.year, duration = excluded.duration,
             glyph = excluded.glyph, cover = excluded.cover, manual = manual OR excluded.manual,
             missing = 0, tag_error = excluded.tag_error,
-            replay_gain = excluded.replay_gain, replay_peak = excluded.replay_peak
+            replay_gain = excluded.replay_gain, replay_peak = excluded.replay_peak,
+            number = excluded.number, bitrate = excluded.bitrate,
+            added = CASE WHEN added = 0 THEN excluded.added ELSE added END
     ",
         params![
             path_key,
@@ -214,7 +273,9 @@ pub(super) fn update_path(db: &Connection, path: &Path, manual: bool, force: boo
             failure,
             track.replay_gain,
             track.replay_peak,
-            force
+            force,
+            track.number,
+            track.bitrate
         ],
     )?;
     Ok(())
@@ -239,13 +300,30 @@ pub(super) fn save_playlist(db: &mut Connection, name: &str, paths: &[PathBuf]) 
     let tx = db.transaction()?;
     tx.execute("INSERT INTO playlists(name) VALUES (?1)", [name])?;
     let id = tx.last_insert_rowid();
+    write_playlist_tracks(&tx, id, 0, paths)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(super) fn append_playlist(db: &mut Connection, id: i64, paths: &[PathBuf]) -> Result<()> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let start = tx.query_row(
+        "SELECT coalesce(max(position) + 1, 0) FROM playlist_tracks WHERE playlist = ?1",
+        [id],
+        |row| row.get::<_, usize>(0),
+    )?;
+    write_playlist_tracks(&tx, id, start, paths)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn write_playlist_tracks(db: &Connection, id: i64, start: usize, paths: &[PathBuf]) -> Result<()> {
     for (position, path) in paths.iter().enumerate() {
-        tx.execute_cached(
+        db.execute_cached(
             "INSERT INTO playlist_tracks VALUES (?1, ?2, ?3)",
-            params![id, position, key(path)?],
+            params![id, start + position, key(path)?],
         )?;
     }
-    tx.commit()?;
     Ok(())
 }
 

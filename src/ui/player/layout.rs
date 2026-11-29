@@ -1,6 +1,5 @@
 use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -9,10 +8,10 @@ use eframe::egui::{
 };
 use pslsvt_snd::audio::RepeatMode;
 
-use super::{Player, time_label, track_title};
+use super::{Player, time_label};
 use crate::{
     library::{Command as LibraryCommand, covers, is_playlist},
-    persist::{BackgroundSpectrum, SpectrumMode},
+    persist::{BackgroundSpectrum, LibraryRain, SpectrumMode},
     ui::theme::{self, PALETTES, Palette, label_font, pixel_font},
 };
 
@@ -20,7 +19,7 @@ use super::{
     clock::Clock,
     track_info::TrackInfo,
     viz,
-    widgets::{self, Icon, border, button, cover, icon_button, label, labeled_icon, trim},
+    widgets::{self, Icon, border, button, cover, icon_button, label, labeled_icon},
 };
 
 const TOP: f32 = 46.0;
@@ -29,11 +28,8 @@ const SIDE: f32 = 216.0;
 const QUEUE: f32 = 296.0;
 const SEARCH: &str = "library-search";
 
-#[derive(Clone, Copy)]
-enum TrackRow {
-    Catalog(usize),
-    Queue(usize),
-}
+#[path = "catalog.rs"]
+mod catalog;
 
 #[derive(Default)]
 pub(super) struct Layout {
@@ -46,16 +42,13 @@ pub(super) struct Layout {
     settings: bool,
     output: bool,
     search: String,
-    filtered_query: String,
-    filtered_count: usize,
-    filtered_version: u64,
-    visible: Vec<TrackRow>,
-    selected: Option<PathBuf>,
+    catalog: catalog::CatalogUi,
     mute_restore: Option<f32>,
     volume_osd_until: Option<Instant>,
     folder_input: String,
     playlist_input: String,
     cover_texture: Option<(String, usize, egui::TextureHandle)>,
+    embedded_cover: catalog::EmbeddedCover,
     last_title: String,
     title_since: Option<Instant>,
     applied_scale: Option<f32>,
@@ -156,22 +149,29 @@ impl Player {
                 self.queue(ui, p)
             });
         }
-        if self.layout.settings {
-            self.settings(&ctx, p, screen);
+        let settings_progress =
+            ctx.animate_bool(egui::Id::unique("settings-slide"), self.layout.settings);
+        if settings_progress > 0.0 {
+            self.settings(&ctx, p, screen, settings_progress);
         }
         if self.layout.eq_open {
             self.equalizer(&ctx, p, screen);
         }
         self.volume_osd(&ctx, p, screen);
+        self.catalog_dialogs(&ctx, p);
         self.draw_toast(&ctx, p, screen);
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.layout.catalog.has_dialog() {
+            return;
+        }
         let search = egui::Id::unique(SEARCH);
         let typing = ctx.memory(|mem| mem.has_focus(search));
         let editing_path = ctx.memory(|mem| {
             mem.has_focus(egui::Id::unique("library-folder-path"))
                 || mem.has_focus(egui::Id::unique("library-playlist-path"))
+                || mem.has_focus(egui::Id::unique("playlist-export-path"))
         });
         let events = ctx.input(|input| input.events.clone());
         for event in events {
@@ -199,6 +199,7 @@ impl Player {
                     self.layout.queue = false;
                 } else if self.layout.now {
                     self.layout.now = false;
+                } else if self.catalog_back() {
                 } else {
                     self.layout.search.clear();
                 }
@@ -250,7 +251,7 @@ impl Player {
                 }
                 Key::Enter => {
                     if !self.layout.now
-                        && let Some(path) = self.layout.selected.clone()
+                        && let Some(path) = self.layout.catalog.selected_path()
                     {
                         ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Enter));
                         self.play_library_path(path);
@@ -315,16 +316,7 @@ impl Player {
 
     fn favorite(&mut self) {
         if let Some(path) = self.state.queue.get(self.state.track).cloned() {
-            let favorite = !self.catalog.favorites.contains(&path);
-            if self.library_command(LibraryCommand::SetFavorite(path.clone(), favorite)) {
-                if favorite {
-                    self.catalog.favorites.insert(path);
-                    self.notify("ИЗБРАННОЕ · ДОБАВЛЕНО".into());
-                } else {
-                    self.catalog.favorites.remove(&path);
-                    self.notify("ИЗБРАННОЕ · УБРАНО".into());
-                }
-            }
+            self.toggle_favorite(path);
         }
     }
 
@@ -433,17 +425,19 @@ impl Player {
                 label(ui, p, "БИБЛИОТЕКА", 11.0);
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
-                ui.painter().rect_filled(
-                    rect,
-                    0,
-                    p.pan
-                        .lerp_to_gamma(p.acc, if response.hovered() { 0.18 } else { 0.1 }),
-                );
-                ui.painter().rect_filled(
-                    Rect::from_min_size(rect.min, vec2(2.0, rect.height())),
-                    0,
-                    p.acc,
-                );
+                if response.hovered() || (!self.layout.now && self.layout.catalog.is_all()) {
+                    ui.painter().rect_filled(
+                        rect,
+                        0,
+                        p.pan
+                            .lerp_to_gamma(p.acc, if response.hovered() { 0.18 } else { 0.1 }),
+                    );
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(rect.min, vec2(2.0, rect.height())),
+                        0,
+                        p.acc,
+                    );
+                }
                 ui.painter().text(
                     rect.min + vec2(10.0, 6.0),
                     Align2::LEFT_TOP,
@@ -465,12 +459,16 @@ impl Player {
                     egui::WidgetInfo::labeled(egui::Role::Button, true, "Все треки")
                 });
                 if response.clicked() {
-                    self.layout.now = false;
-                    self.layout.side = false;
+                    self.open_catalog(catalog::Page::All);
                 }
-                for text in ["Артисты", "Альбомы", "Плейлисты", "Избранное", "Недавние"]
-                {
-                    nav_label(ui, p, text);
+                for (text, page) in [
+                    ("Артисты", catalog::Page::Artists),
+                    ("Альбомы", catalog::Page::Albums),
+                    ("Плейлисты", catalog::Page::Playlists),
+                    ("Избранное", catalog::Page::Favorites),
+                    ("Недавние", catalog::Page::Recent(false)),
+                ] {
+                    self.catalog_nav(ui, p, text, page);
                 }
                 ui.add_space(20.0);
                 label(ui, p, "ИСТОЧНИКИ", 11.0);
@@ -484,6 +482,18 @@ impl Player {
 
         horizontal_line(ui, ui.cursor().top(), p);
         ui.add_space(10.0);
+        if let Some((done, total)) = self.scan_progress {
+            label(
+                ui,
+                p,
+                if total == 0 {
+                    "СКАНИРУЮ…".into()
+                } else {
+                    format!("СКАНИРУЮ · {done} / {total}")
+                },
+                10.0,
+            );
+        }
         label(ui, p, "СТАТУС", 11.0);
         let (face, status) = if self.state.queue.is_empty() {
             ("(´-`).｡oO", "ПОКОЙ — жду файлы")
@@ -516,6 +526,27 @@ impl Player {
             .and_then(|path| self.catalog.track(path))
         else {
             self.layout.cover_texture = None;
+            self.layout.embedded_cover = catalog::EmbeddedCover::default();
+            return;
+        };
+        if track.embedded && self.layout.embedded_cover.requested.as_ref() != Some(&track.path) {
+            let path = track.path.clone();
+            self.layout.embedded_cover = catalog::EmbeddedCover {
+                requested: Some(path.clone()),
+                ..Default::default()
+            };
+            self.library_command(LibraryCommand::Cover(path));
+        }
+        if let Some(image) = self.layout.embedded_cover.pending.take() {
+            self.layout.embedded_cover.texture =
+                Some(ctx.load_texture("embedded-cover", image, egui::TextureOptions::LINEAR));
+        }
+        let Some(track) = self
+            .state
+            .queue
+            .get(self.state.track)
+            .and_then(|path| self.catalog.track(path))
+        else {
             return;
         };
         if self
@@ -551,273 +582,6 @@ impl Player {
             });
     }
 
-    fn row_path(&self, row: TrackRow) -> &Path {
-        match row {
-            TrackRow::Catalog(index) => &self.catalog.tracks[index].path,
-            TrackRow::Queue(index) => &self.state.queue[index],
-        }
-    }
-
-    fn filter_tracks(&mut self) {
-        if self.layout.filtered_query == self.layout.search
-            && self.layout.filtered_count == self.state.queue.len()
-            && self.layout.filtered_version == self.catalog_version
-        {
-            return;
-        }
-        let query = self.layout.search.to_lowercase();
-        self.layout.visible = self
-            .catalog
-            .search(&query)
-            .into_iter()
-            .map(TrackRow::Catalog)
-            .collect();
-        let mut unique = HashSet::new();
-        self.layout
-            .visible
-            .extend(
-                self.state
-                    .queue
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, path)| {
-                        if self.catalog.track(path).is_some() || !unique.insert(path) {
-                            return None;
-                        }
-                        let title = track_title(path).to_lowercase();
-                        query
-                            .split_whitespace()
-                            .all(|word| title.contains(word))
-                            .then_some(TrackRow::Queue(index))
-                    }),
-            );
-        self.layout.filtered_query.clone_from(&self.layout.search);
-        self.layout.filtered_count = self.state.queue.len();
-        self.layout.filtered_version = self.catalog_version;
-        if let Some(path) = &self.layout.selected
-            && !self
-                .layout
-                .visible
-                .iter()
-                .any(|&row| self.row_path(row) == path)
-        {
-            self.layout.selected = None;
-        }
-    }
-
-    fn library(&mut self, ui: &mut Ui, p: Palette) {
-        self.filter_tracks();
-        ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), 30.0),
-            egui::Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.label(
-                    RichText::new("ВСЕ ТРЕКИ")
-                        .font(label_font(18.0))
-                        .color(p.hi),
-                );
-                ui.label(
-                    RichText::new(self.layout.visible.len().to_string())
-                        .font(pixel_font(11.0))
-                        .color(p.ac2),
-                );
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if labeled_icon(ui, p, Icon::Plus, "МУЗЫКА", false).clicked() {
-                        self.import_hint();
-                    }
-                });
-            },
-        );
-        ui.add_space(12.0);
-        panel(p, 0, 0).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.set_height(28.0);
-                ui.add_space(10.0);
-                label(ui, p, "ЛОКАЛЬНАЯ КОЛЛЕКЦИЯ", 10.0);
-                if ui.available_width() > 166.0 {
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(10.0);
-                        label(ui, p, "двойной клик — играть", 10.0);
-                    });
-                }
-            });
-            horizontal_line(ui, ui.cursor().top(), p);
-            let (header, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 27.0), Sense::hover());
-            columns(ui, p, header, ["№", "НАЗВАНИЕ", "ВРЕМЯ"], true);
-            horizontal_line(ui, header.bottom(), p);
-
-            let body_height = (ui.available_height() - 37.0).max(0.0);
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                if self.layout.visible.is_empty() {
-                    let (rect, _) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), body_height),
-                        Sense::hover(),
-                    );
-                    let empty = self.state.queue.is_empty() && self.catalog.tracks.is_empty();
-                    ui.painter().text(
-                        rect.center() - vec2(0.0, 10.0),
-                        Align2::CENTER_CENTER,
-                        if empty {
-                            "ЭФИР ПУСТ — добавь музыку"
-                        } else {
-                            "ничего не найдено — фильтр строгий"
-                        },
-                        label_font(if rect.width() < 310.0 { 12.0 } else { 17.0 }),
-                        p.hi,
-                    );
-                    if empty {
-                        ui.painter().text(
-                            rect.center() + vec2(0.0, 18.0),
-                            Align2::CENTER_CENTER,
-                            "перетащи файлы",
-                            FontId::monospace(11.0),
-                            p.dim,
-                        );
-                    }
-                } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt("track-table")
-                        .max_height(body_height)
-                        .auto_shrink([false, false])
-                        .show_rows(ui, 36.0, self.layout.visible.len(), |ui, rows| {
-                            for row in rows {
-                                let index = self.layout.visible[row];
-                                self.track_row(ui, p, index, false);
-                            }
-                        });
-                }
-            });
-            horizontal_line(ui, ui.cursor().top(), p);
-            ui.horizontal(|ui| {
-                ui.set_height(30.0);
-                ui.add_space(10.0);
-                let text = match self.scan_progress {
-                    Some((_, 0)) => "СКАНИРУЮ ПАПКИ…".to_owned(),
-                    Some((done, total)) => format!("СКАНИРУЮ · {done} / {total}"),
-                    None => "ПЕРЕТАЩИ АУДИО ИЛИ ПАПКУ СЮДА".to_owned(),
-                };
-                label(ui, p, text, 11.0);
-            });
-        });
-    }
-
-    fn track_row(&mut self, ui: &mut Ui, p: Palette, row: TrackRow, queue: bool) {
-        let path = self.row_path(row);
-        let current = if queue && let TrackRow::Queue(index) = row {
-            self.state.track == index
-        } else {
-            self.state
-                .queue
-                .get(self.state.track)
-                .is_some_and(|active| active == path)
-        };
-        let selected = !queue && self.layout.selected.as_deref() == Some(path);
-        let (rect, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-        let meta = self.catalog.track(path);
-        let title = meta.map_or_else(|| track_title(path), |track| track.title.as_str().into());
-        let missing = meta.is_some_and(|track| track.missing);
-        response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title.as_ref()));
-        if selected || response.hovered() || current {
-            ui.painter().rect_filled(
-                rect,
-                0,
-                p.pan.lerp_to_gamma(
-                    p.acc,
-                    if selected || response.hovered() {
-                        0.24
-                    } else {
-                        0.13
-                    },
-                ),
-            );
-        }
-        if current {
-            ui.painter().rect_filled(
-                Rect::from_min_size(rect.min, vec2(2.0, rect.height())),
-                0,
-                p.acc,
-            );
-        }
-        let duration = if current && self.total > 0.0 {
-            Some(self.total)
-        } else {
-            meta.and_then(|track| track.duration)
-                .or_else(|| self.layout.track_info.duration(path))
-        };
-        let duration = duration.map_or_else(|| "—".into(), time_label);
-        let number = if current && self.playing {
-            String::new()
-        } else {
-            let index = match row {
-                TrackRow::Catalog(index) | TrackRow::Queue(index) => index,
-            };
-            format!("{:02}", index + 1)
-        };
-        let duration = if missing { "НЕТ" } else { &duration };
-        columns(ui, p, rect, [&number, &title, duration], false);
-        if current && self.playing {
-            widgets::icon(
-                ui.painter(),
-                pos2(rect.left() + 17.0, rect.center().y),
-                Icon::Play,
-                p.ac2,
-            );
-        }
-        let mut x = rect.left() + 2.0;
-        while x < rect.right() - 2.0 {
-            ui.painter().hline(
-                x..=(x + 3.0).min(rect.right()),
-                rect.bottom() - 0.5,
-                Stroke::new(1.0, p.line),
-            );
-            x += 6.0;
-        }
-        if response.clicked() && !queue {
-            self.layout.selected = Some(self.row_path(row).to_owned());
-        }
-        if response.double_clicked() || (queue && response.clicked()) {
-            if queue && let TrackRow::Queue(index) = row {
-                self.cue(index, 0.0, false);
-            } else {
-                self.play_library_path(self.row_path(row).to_owned());
-            }
-        }
-    }
-
-    fn queue(&mut self, ui: &mut Ui, p: Palette) {
-        let count = self.state.queue.len();
-        label(ui, p, format!("ОЧЕРЕДЬ · {count}"), 11.0);
-        if count == 0 {
-            label(ui, p, "пусто — добавь файлы", 11.0);
-        }
-        let height = (ui.available_height() - 48.0).max(0.0);
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical()
-                .id_salt("queue-list")
-                .max_height(height)
-                .auto_shrink([false, false])
-                .show_rows(ui, 36.0, count, |ui, rows| {
-                    for index in rows {
-                        self.track_row(ui, p, TrackRow::Queue(index), true);
-                    }
-                });
-        });
-        horizontal_line(ui, ui.cursor().top() + 2.0, p);
-        ui.add_space(7.0);
-        ui.horizontal(|ui| {
-            ui.add_enabled_ui(false, |ui| {
-                button(ui, p, "ОЧИСТИТЬ", false);
-                button(ui, p, "В ПЛЕЙЛИСТ", false);
-            });
-        });
-    }
-
     fn now_page(&mut self, ui: &mut Ui, p: Palette) {
         egui::ScrollArea::vertical()
             .id_salt("now-scroll")
@@ -836,11 +600,7 @@ impl Player {
                     );
                     let metadata = track.and_then(|path| self.catalog.track(path));
                     let glyph = track.map(|_| metadata.map_or(p.glyph, |meta| meta.glyph.as_str()));
-                    let image = self
-                        .layout
-                        .cover_texture
-                        .as_ref()
-                        .map(|(_, _, texture)| texture.id());
+                    let image = self.current_cover();
                     let side = if width >= 530.0 {
                         190.0
                     } else if width >= 365.0 {
@@ -943,58 +703,6 @@ impl Player {
     }
 }
 
-fn columns(ui: &Ui, p: Palette, rect: Rect, text: [&str; 3], header: bool) {
-    let [number, title, duration] = text;
-    let number_column = Rect::from_min_max(
-        rect.min + vec2(10.0, 0.0),
-        pos2(rect.left() + 37.0, rect.bottom()),
-    );
-    let duration_column = Rect::from_min_max(
-        pos2(rect.right() - 62.0, rect.top()),
-        rect.max - vec2(7.0, 0.0),
-    );
-    let title_column = Rect::from_min_max(
-        pos2(number_column.right() + 7.0, rect.top()),
-        pos2(duration_column.left() - 8.0, rect.bottom()),
-    );
-    let body_font = if header {
-        label_font(11.0)
-    } else {
-        FontId::monospace(12.0)
-    };
-    let number_font = if header || duration == "—" {
-        label_font(11.0)
-    } else {
-        pixel_font(9.0)
-    };
-    trim(
-        ui.painter(),
-        number_column,
-        number,
-        number_font.clone(),
-        p.dim,
-    );
-    trim(
-        ui.painter(),
-        title_column,
-        title,
-        body_font,
-        if header { p.dim } else { p.fg },
-    );
-    trim(ui.painter(), duration_column, duration, number_font, p.dim);
-}
-
-fn nav_label(ui: &mut Ui, p: Palette, text: &str) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::hover());
-    trim(
-        ui.painter(),
-        rect.shrink2(vec2(10.0, 0.0)),
-        text,
-        FontId::monospace(12.0),
-        p.dim,
-    );
-}
-
 impl Player {
     fn bar(&mut self, ui: &mut Ui, p: Palette, width: f32) {
         let compact = width < 640.0;
@@ -1032,10 +740,7 @@ impl Player {
                                 p,
                                 if width < 880.0 { 40.0 } else { 52.0 },
                                 glyph,
-                                self.layout
-                                    .cover_texture
-                                    .as_ref()
-                                    .map(|(_, _, texture)| texture.id()),
+                                self.current_cover(),
                                 Sense::click(),
                             )
                             .on_hover_text("Сейчас звучит")
@@ -1240,9 +945,10 @@ impl Player {
         }
     }
 
-    fn settings(&mut self, ctx: &egui::Context, p: Palette, screen: Rect) {
+    fn settings(&mut self, ctx: &egui::Context, p: Palette, screen: Rect, progress: f32) {
         let mut middle = rect_between(screen, TOP, BAR);
         middle.min.x = (middle.right() - 440.0).max(middle.left());
+        middle = middle.translate(vec2(middle.width() * (1.0 - progress), 0.0));
         drawer(ctx, "settings-drawer", middle, panel(p, 18, 16), |ui| {
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), 28.0),
@@ -1334,6 +1040,16 @@ impl Player {
                             .response
                             .on_hover_text("Фоновый эффект появится на стадии 9");
                         self.dirty |= current != self.state.background_spectrum;
+                        label(ui, p, "ДОЖДЬ В БИБЛИОТЕКЕ", 12.0);
+                        for (title, mode) in [
+                            ("Спокойный", LibraryRain::Quiet),
+                            ("Полный", LibraryRain::Full),
+                            ("Выкл", LibraryRain::Off),
+                        ] {
+                            self.dirty |= ui
+                                .radio_value(&mut self.state.library_rain, mode, title)
+                                .changed();
+                        }
                     });
             });
         });
@@ -1361,11 +1077,14 @@ impl Player {
                 .desired_width(320.0)
                 .hint_text("Путь к папке с музыкой"),
         );
-        if button(ui, p, "+ ПАПКА", false).clicked()
-            && let Some(path) = entered_path(&self.layout.folder_input)
-            && self.library_command(LibraryCommand::AddFolder(path))
-        {
-            self.layout.folder_input.clear();
+        if button(ui, p, "+ ПАПКА", false).clicked() {
+            if let Some(path) = entered_path(&self.layout.folder_input) {
+                if self.library_command(LibraryCommand::AddFolder(path)) {
+                    self.layout.folder_input.clear();
+                }
+            } else {
+                self.pick_folder();
+            }
         }
         ui.horizontal_wrapped(|ui| {
             if button(ui, p, "Пересканировать", false).clicked() {

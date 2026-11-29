@@ -17,6 +17,7 @@ use crate::{
 mod clock;
 mod eq;
 mod layout;
+mod queue_edit;
 mod track_info;
 mod viz;
 mod widgets;
@@ -62,11 +63,44 @@ impl Player {
             Ok(state) => (state, None),
             Err(error) => (PlayerState::default(), Some(error)),
         };
-        let mut player = Self {
+        let mut player = Self::with_state(state);
+        player.devices = AudioEngine::devices();
+        #[cfg(windows)]
+        {
+            player.media = match super::media::Media::new(cc) {
+                Ok(media) => Some(media),
+                Err(error) => {
+                    eprintln!("Медиаклавиши Windows недоступны: {error}");
+                    None
+                }
+            };
+        }
+        if let Some(error) = config_error {
+            player.notify(format!("Не удалось прочитать настройки: {error}"));
+        }
+        let files = player.audio_files(files);
+        if !files.is_empty() {
+            player.state.queue = files;
+            player.state.track = 0;
+            player.state.position = 0.0;
+            player.playing = true;
+            player.dirty = true;
+        }
+        player.layout.track_info.add(&player.state.queue);
+        match Library::start(player.state.queue.clone()) {
+            Ok(library) => player.library = Some(library),
+            Err(error) => player.notify(format!("Библиотека недоступна: {error}")),
+        }
+        player.connect();
+        player
+    }
+
+    fn with_state(state: PlayerState) -> Self {
+        Self {
             state,
             layout: layout::Layout::default(),
             engine: None,
-            devices: AudioEngine::devices(),
+            devices: Vec::new(),
             playing: false,
             loaded: false,
             ended: false,
@@ -87,32 +121,8 @@ impl Player {
             track_gain: 0.0,
             recent_track: None,
             #[cfg(windows)]
-            media: match super::media::Media::new(cc) {
-                Ok(media) => Some(media),
-                Err(error) => {
-                    eprintln!("Медиаклавиши Windows недоступны: {error}");
-                    None
-                }
-            },
-        };
-        if let Some(error) = config_error {
-            player.notify(format!("Не удалось прочитать настройки: {error}"));
+            media: None,
         }
-        let files = player.audio_files(files);
-        if !files.is_empty() {
-            player.state.queue = files;
-            player.state.track = 0;
-            player.state.position = 0.0;
-            player.playing = true;
-            player.dirty = true;
-        }
-        player.layout.track_info.add(&player.state.queue);
-        match Library::start(player.state.queue.clone()) {
-            Ok(library) => player.library = Some(library),
-            Err(error) => player.notify(format!("Библиотека недоступна: {error}")),
-        }
-        player.connect();
-        player
     }
 
     fn notify(&mut self, message: String) {
@@ -404,6 +414,20 @@ impl Player {
                     } else {
                         self.catalog.favorites.remove(&path);
                     }
+                    self.catalog_version = self.catalog_version.wrapping_add(1);
+                }
+                LibraryEvent::Playlists(playlists) => {
+                    self.catalog.playlists = playlists;
+                    self.catalog_version = self.catalog_version.wrapping_add(1);
+                }
+                LibraryEvent::Recent(path) => {
+                    self.catalog.recent.retain(|entry| entry != &path);
+                    self.catalog.recent.insert(0, path);
+                    self.catalog.recent.truncate(100);
+                    self.catalog_version = self.catalog_version.wrapping_add(1);
+                }
+                LibraryEvent::Cover(path, image) => {
+                    self.layout.receive_cover(path, image);
                 }
                 LibraryEvent::Notice(message) | LibraryEvent::Error(message) => {
                     self.notify(message)

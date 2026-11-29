@@ -12,7 +12,7 @@ use std::{
 };
 
 use notify::{EventKind, RecursiveMode, Watcher};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
     Command, Event, Result,
@@ -204,12 +204,13 @@ fn command(
         Command::Played(path) => {
             db.execute_cached(
                 "
-                INSERT INTO recent VALUES (?1, unixepoch())
+                INSERT INTO recent VALUES (?1, unixepoch('subsec') * 1000)
                 ON CONFLICT(path) DO UPDATE SET played = excluded.played
             ",
                 [db::key(&path)?],
             )?;
-            *preferred = Some(path);
+            *preferred = Some(path.clone());
+            publish(events, Event::Recent(path));
         }
         Command::ImportPlaylist(path) => {
             let tracks = playlist::read(&path)?;
@@ -219,6 +220,7 @@ fn command(
             let result = update_manual(db, tracks.clone(), false, true, events, cancelled);
             complete_scan(db, events, result)?;
             db::save_playlist(db, &super::title_from_path(&path), &tracks)?;
+            publish(events, Event::Playlists(db::playlists(db)?));
             publish(
                 events,
                 Event::Notice(format!("Плейлист импортирован · {} треков", tracks.len())),
@@ -229,6 +231,40 @@ fn command(
             publish(
                 events,
                 Event::Notice(format!("Плейлист сохранён · {} треков", tracks.len())),
+            );
+        }
+        Command::SavePlaylist(name, tracks) => {
+            db::save_playlist(db, &name, &tracks)?;
+            publish(events, Event::Playlists(db::playlists(db)?));
+            publish(events, Event::Notice("ПЛЕЙЛИСТ · СОХРАНЁН".into()));
+        }
+        Command::AppendPlaylist(id, tracks) => {
+            db::append_playlist(db, id, &tracks)?;
+            publish(events, Event::Playlists(db::playlists(db)?));
+            publish(events, Event::Notice("ПЛЕЙЛИСТ · ТРЕКИ ДОБАВЛЕНЫ".into()));
+        }
+        Command::RenamePlaylist(id, name) => {
+            db.execute(
+                "UPDATE playlists SET name = ?2 WHERE id = ?1",
+                params![id, name],
+            )?;
+            publish(events, Event::Playlists(db::playlists(db)?));
+        }
+        Command::DeletePlaylist(id) => {
+            db.execute("DELETE FROM playlists WHERE id = ?1", [id])?;
+            publish(events, Event::Playlists(db::playlists(db)?));
+        }
+        Command::Cover(path) => {
+            let bytes: Option<Vec<u8>> = db
+                .query_row(
+                    "SELECT cover FROM tracks WHERE path = ?1 AND length(cover) <= 16777216",
+                    [db::key(&path)?],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            publish(
+                events,
+                Event::Cover(path, bytes.as_deref().and_then(super::covers::decode)),
             );
         }
     }

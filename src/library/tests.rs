@@ -138,6 +138,48 @@ fn m3u_roundtrip_keeps_unicode_missing_paths_and_duplicates() {
 }
 
 #[test]
+fn saved_queue_and_appended_tracks_keep_their_positions_after_reopening() {
+    let fixture = Fixture::new("saved-queue");
+    let first = fixture.path("A.wav");
+    let second = fixture.path("B.flac");
+    let third = fixture.path("C.mp3");
+    let database = fixture.path("library.db");
+    let library = Library::open(database.clone(), vec![]).unwrap();
+    assert!(library.send(Command::SavePlaylist(
+        "Эфир".into(),
+        vec![second.clone(), first.clone(), second.clone()]
+    )));
+    drop(library);
+    let db = db::open(&database).unwrap();
+    let entries = db::playlists(&db).unwrap();
+    assert_eq!(
+        entries[0].tracks,
+        [second.clone(), first.clone(), second.clone()]
+    );
+    let id = entries[0].id;
+    drop(db);
+    let library = Library::open(database, vec![]).unwrap();
+    assert!(library.send(Command::AppendPlaylist(id, vec![third.clone()])));
+    assert!(library.send(Command::RenamePlaylist(id, "Ночной эфир".into())));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(Event::Playlists(entries)) = library.receive()
+            && entries
+                .first()
+                .is_some_and(|playlist| playlist.name == "Ночной эфир")
+        {
+            assert_eq!(
+                entries[0].tracks,
+                [second, first, entries[0].tracks[0].clone(), third]
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
 fn catalog_persists_tags_embedded_art_and_one_bit_fallback() {
     use lofty::{
         config::WriteOptions,

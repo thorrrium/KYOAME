@@ -40,6 +40,8 @@ pub struct Track {
     pub artist: Option<String>,
     pub album: Option<String>,
     pub year: Option<u32>,
+    pub number: Option<u32>,
+    pub bitrate: Option<u32>,
     pub duration: Option<f64>,
     pub glyph: String,
     pub embedded: bool,
@@ -80,12 +82,21 @@ pub struct Snapshot {
     pub folders: Vec<PathBuf>,
     pub favorites: HashSet<PathBuf>,
     pub glyphs: HashMap<String, Vec<u8>>,
+    pub playlists: Vec<Playlist>,
+    pub recent: Vec<PathBuf>,
+    pub added: Vec<PathBuf>,
     index: HashMap<PathBuf, usize>,
     search: Vec<String>,
 }
 
+pub struct Playlist {
+    pub id: i64,
+    pub name: String,
+    pub tracks: Vec<PathBuf>,
+}
+
 impl Snapshot {
-    fn new(
+    pub(crate) fn new(
         tracks: Vec<Track>,
         folders: Vec<PathBuf>,
         favorites: HashSet<PathBuf>,
@@ -117,6 +128,7 @@ impl Snapshot {
             glyphs,
             index,
             search,
+            ..Self::default()
         }
     }
 
@@ -148,6 +160,11 @@ pub enum Command {
     Played(PathBuf),
     ImportPlaylist(PathBuf),
     ExportPlaylist(PathBuf, Vec<PathBuf>),
+    SavePlaylist(String, Vec<PathBuf>),
+    AppendPlaylist(i64, Vec<PathBuf>),
+    RenamePlaylist(i64, String),
+    DeletePlaylist(i64),
+    Cover(PathBuf),
 }
 
 pub enum Event {
@@ -156,6 +173,9 @@ pub enum Event {
     ScanFinished,
     Measured(PathBuf, Option<f64>, Option<f64>, Option<String>),
     FavoriteChanged(PathBuf, bool),
+    Playlists(Vec<Playlist>),
+    Recent(PathBuf),
+    Cover(PathBuf, Option<eframe::egui::ColorImage>),
     Notice(String),
     Error(String),
 }
