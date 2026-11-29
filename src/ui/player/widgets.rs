@@ -189,9 +189,40 @@ pub(super) fn border(painter: &Painter, rect: Rect, color: Color32) {
     painter.rect_stroke(rect, 0, Stroke::new(1.0, color), StrokeKind::Inside);
 }
 
-pub(super) fn cover(ui: &mut Ui, p: Palette, side: f32, loaded: bool, sense: Sense) -> Response {
+pub(super) fn cover(
+    ui: &mut Ui,
+    p: Palette,
+    side: f32,
+    glyph: Option<&str>,
+    image: Option<egui::TextureId>,
+    sense: Sense,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(side, side), sense);
     ui.painter().rect_filled(rect, 0, p.bg);
+    if let Some(image) = image {
+        let available = (side - 4.0).max(1.0);
+        let width = if available >= 60.0 {
+            (available / 60.0).floor() * 60.0
+        } else {
+            available
+        };
+        ui.painter().image(
+            image,
+            Rect::from_center_size(rect.center(), vec2(width, width)),
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        border(
+            ui.painter(),
+            rect,
+            if response.hovered() && sense.senses_click() {
+                p.acc
+            } else {
+                p.line
+            },
+        );
+        return response;
+    }
     border(ui.painter(), rect, p.line);
     // Draw a static replacement for cover art using the reference's glyph motif.
     let inset = (side * 0.12).round();
@@ -200,13 +231,16 @@ pub(super) fn cover(ui: &mut Ui, p: Palette, side: f32, loaded: bool, sense: Sen
         rect.shrink(inset),
         p.pan.lerp_to_gamma(p.line, 0.65),
     );
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        if loaded { p.glyph } else { "無" },
-        label_font((side * 0.40).round()),
-        p.acc,
-    );
+    let font = label_font((side * 0.40).round());
+    let glyph = glyph
+        .filter(|glyph| {
+            glyph
+                .chars()
+                .all(|ch| ui.fonts_mut(|fonts| fonts.has_glyph(&font, ch)))
+        })
+        .unwrap_or(if glyph.is_some() { p.glyph } else { "無" });
+    ui.painter()
+        .text(rect.center(), Align2::CENTER_CENTER, glyph, font, p.acc);
     response
 }
 

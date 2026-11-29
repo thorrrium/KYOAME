@@ -42,6 +42,7 @@
 | Теги | lofty | метаданные, обложки |
 | БД | rusqlite (bundled) | индекс библиотеки |
 | Наблюдение ФС | notify | переиндексация |
+| Громкость библиотеки | ebur128 | фоновый анализ интегральной громкости |
 | Медиаклавиши | souvlaki | SMTC (Windows), MPRIS (Linux). На Windows требуется дескриптор окна (HWND) — получить из eframe; сверить по docs.rs |
 | Трей (необязательно, после стадии 9) | tray-icon (Windows) + ksni (Linux) | ksni — без GTK-зависимости |
 | HTTP | reqwest (feature blocking) | провайдеры |

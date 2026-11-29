@@ -16,6 +16,8 @@ pub struct PlayerState {
     pub eq_enabled: bool,
     pub spectrum_mode: SpectrumMode,
     pub background_spectrum: BackgroundSpectrum,
+    pub normalize_volume: bool,
+    pub normalize_preamp: f32,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
@@ -48,6 +50,8 @@ impl Default for PlayerState {
             eq_enabled: true,
             spectrum_mode: SpectrumMode::default(),
             background_spectrum: BackgroundSpectrum::default(),
+            normalize_volume: false,
+            normalize_preamp: 0.0,
         }
     }
 }
@@ -69,6 +73,7 @@ pub fn load() -> io::Result<PlayerState> {
     state.position = state.position.max(0.0);
     state.volume = state.volume.clamp(0.0, 1.0);
     state.eq_gains = state.eq_gains.map(|gain| gain.clamp(-12.0, 12.0));
+    state.normalize_preamp = state.normalize_preamp.clamp(-6.0, 6.0);
     Ok(state)
 }
 

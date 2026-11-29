@@ -1,4 +1,5 @@
 mod console;
+mod library;
 mod persist;
 mod spikes;
 mod ui;

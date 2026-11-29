@@ -7,7 +7,10 @@ use eframe::egui;
 use pslsvt_snd::audio::{AudioEngine, PlayerCommand, PlayerEvent, SpectrumFrame, TrackSource};
 
 use super::theme;
-use crate::persist::{self, PlayerState};
+use crate::{
+    library::{self, Command as LibraryCommand, Event as LibraryEvent, Library, Snapshot},
+    persist::{self, PlayerState},
+};
 
 mod clock;
 mod eq;
@@ -39,6 +42,12 @@ pub struct Player {
     animation_start: Instant,
     glyph_phase: f32,
     spectrum_read_at: Instant,
+    library: Option<Library>,
+    catalog: Snapshot,
+    catalog_version: u64,
+    scan_progress: Option<(usize, usize)>,
+    track_gain: f32,
+    recent_track: Option<PathBuf>,
     #[cfg(windows)]
     media: Option<super::media::Media>,
 }
@@ -69,6 +78,12 @@ impl Player {
             animation_start: Instant::now(),
             glyph_phase: 0.0,
             spectrum_read_at: Instant::now(),
+            library: None,
+            catalog: Snapshot::default(),
+            catalog_version: 0,
+            scan_progress: None,
+            track_gain: 0.0,
+            recent_track: None,
             #[cfg(windows)]
             media: match super::media::Media::new(cc) {
                 Ok(media) => Some(media),
@@ -90,6 +105,10 @@ impl Player {
             player.dirty = true;
         }
         player.layout.track_info.add(&player.state.queue);
+        match Library::start(player.state.queue.clone()) {
+            Ok(library) => player.library = Some(library),
+            Err(error) => player.notify(format!("Библиотека недоступна: {error}")),
+        }
         player.connect();
         player
     }
@@ -102,15 +121,7 @@ impl Player {
         let mut accepted = Vec::new();
         let mut rejected = 0;
         for file in files {
-            let supported = file
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| {
-                    matches!(
-                        extension.to_ascii_lowercase().as_str(),
-                        "mp3" | "wav" | "ogg" | "oga" | "flac" | "m4a" | "aac" | "alac" | "mp4"
-                    )
-                });
+            let supported = library::supported_audio(&file);
             match std::path::absolute(file) {
                 Ok(path) if supported && path.is_file() => accepted.push(path),
                 _ => rejected += 1,
@@ -146,7 +157,8 @@ impl Player {
                         self.send(PlayerCommand::SetEqBand(index, gain));
                     }
                 }
-                self.send(PlayerCommand::SetTrackGain(0.0));
+                self.track_gain = 0.0;
+                self.apply_track_gain(self.state.track);
                 self.load_queue();
             }
             Err(error) => self.notify(format!("Выход звука недоступен: {error}")),
@@ -167,6 +179,12 @@ impl Player {
     }
 
     fn load_queue(&mut self) {
+        if self.send_queue() && !self.state.queue.is_empty() {
+            self.cue(self.state.track, self.state.position, !self.playing);
+        }
+    }
+
+    fn send_queue(&mut self) -> bool {
         let playlist = self
             .state
             .queue
@@ -174,15 +192,15 @@ impl Player {
             .cloned()
             .map(|path| TrackSource { path })
             .collect();
-        if self.send(PlayerCommand::LoadPlaylist(playlist)) && !self.state.queue.is_empty() {
-            self.cue(self.state.track, self.state.position, !self.playing);
-        }
+        self.send(PlayerCommand::LoadPlaylist(playlist))
     }
 
     fn cue(&mut self, track: usize, position: f64, paused: bool) {
+        self.apply_track_gain(track);
         let Some(engine) = &self.engine else { return };
         if let Err(error) = engine.cue(track, position, paused) {
             self.notify(error);
+            self.apply_track_gain(self.state.track);
             return;
         }
         if self.state.track != track {
@@ -214,6 +232,9 @@ impl Player {
             PlayerCommand::Pause
         }) {
             self.playing = playing;
+            if playing {
+                self.record_recent();
+            }
         }
     }
 
@@ -236,7 +257,17 @@ impl Player {
     }
 
     fn add_files(&mut self, files: Vec<PathBuf>) {
-        let files = self.audio_files(files);
+        let mut audio = Vec::new();
+        for file in files {
+            if file.is_dir() {
+                self.library_command(LibraryCommand::AddFolder(file));
+            } else if library::is_playlist(&file) {
+                self.library_command(LibraryCommand::ImportPlaylist(file));
+            } else {
+                audio.push(file);
+            }
+        }
+        let files = self.audio_files(audio);
         if files.is_empty() {
             return;
         }
@@ -244,6 +275,7 @@ impl Player {
             self.playing = true;
         }
         self.layout.track_info.add(&files);
+        self.library_command(LibraryCommand::ImportFiles(files.clone()));
         self.state.queue.extend(files);
         self.notify("ПРИЁМ · ФАЙЛЫ ДОБАВЛЕНЫ".into());
         self.dirty = true;
@@ -264,10 +296,13 @@ impl Player {
                     self.total = total_sec;
                     self.loaded = true;
                     self.dirty = true;
+                    self.apply_track_gain(track);
+                    self.record_recent();
                 }
                 PlayerEvent::EndOfQueue => {
                     self.set_playing(false);
                     self.ended = true;
+                    self.recent_track = None;
                     self.notify("ОЧЕРЕДЬ · КОНЕЦ".into());
                 }
                 PlayerEvent::TrackError(error) => {
@@ -275,6 +310,7 @@ impl Player {
                     self.playing = false;
                     self.total = 0.0;
                     self.track_error = true;
+                    self.recent_track = None;
                     self.notify(error);
                 }
                 PlayerEvent::DeviceLost(_) => {
@@ -297,6 +333,101 @@ impl Player {
             }
             self.total = total;
         }
+    }
+
+    fn play_library_path(&mut self, path: PathBuf) {
+        if self.catalog.track(&path).is_some_and(|track| track.missing) {
+            self.notify("ПЛЕЕР · ФАЙЛ ПРОПАЛ".into());
+            return;
+        }
+        if let Some(index) = self.state.queue.iter().position(|queued| *queued == path) {
+            self.cue(index, 0.0, false);
+            return;
+        }
+        let index = self.state.queue.len();
+        self.state.queue.push(path);
+        if self.send_queue() {
+            self.dirty = true;
+            self.cue(index, 0.0, false);
+        } else {
+            self.state.queue.pop();
+        }
+    }
+
+    fn library_command(&mut self, command: LibraryCommand) -> bool {
+        if self
+            .library
+            .as_ref()
+            .is_some_and(|library| library.send(command))
+        {
+            true
+        } else {
+            self.notify("БИБЛИОТЕКА · НЕДОСТУПНА".into());
+            false
+        }
+    }
+
+    fn sync_library(&mut self) {
+        for _ in 0..128 {
+            let Some(event) = self.library.as_ref().and_then(Library::receive) else {
+                break;
+            };
+            match event {
+                LibraryEvent::Index(index) => {
+                    self.catalog = index;
+                    self.catalog_version = self.catalog_version.wrapping_add(1);
+                }
+                LibraryEvent::Progress { done, total } => self.scan_progress = Some((done, total)),
+                LibraryEvent::ScanFinished => self.scan_progress = None,
+                LibraryEvent::Measured(path, lufs, peak, error) => {
+                    self.catalog.apply_measurement(&path, lufs, peak, error);
+                }
+                LibraryEvent::FavoriteChanged(path, favorite) => {
+                    if favorite {
+                        self.catalog.favorites.insert(path);
+                    } else {
+                        self.catalog.favorites.remove(&path);
+                    }
+                }
+                LibraryEvent::Notice(message) | LibraryEvent::Error(message) => {
+                    self.notify(message)
+                }
+            }
+        }
+        self.apply_track_gain(self.state.track);
+    }
+
+    fn apply_track_gain(&mut self, index: usize) {
+        let gain = if self.state.normalize_volume {
+            self.state
+                .queue
+                .get(index)
+                .and_then(|path| self.catalog.track(path))
+                .map_or(0.0, |track| track.gain(self.state.normalize_preamp))
+        } else {
+            0.0
+        };
+        if self.track_gain != gain && self.send(PlayerCommand::SetTrackGain(gain)) {
+            self.track_gain = gain;
+        }
+    }
+
+    fn record_recent(&mut self) {
+        if self.playing
+            && let Some(path) = self.state.queue.get(self.state.track)
+            && self.recent_track.as_ref() != Some(path)
+        {
+            let path = path.clone();
+            if self.library_command(LibraryCommand::Played(path.clone())) {
+                self.recent_track = Some(path);
+            }
+        }
+    }
+
+    fn display_title<'a>(&'a self, path: &'a Path) -> std::borrow::Cow<'a, str> {
+        self.catalog
+            .track(path)
+            .map_or_else(|| track_title(path), |track| track.title.as_str().into())
     }
 
     #[cfg(windows)]
@@ -337,7 +468,12 @@ impl Player {
     fn update_media(&mut self) {
         let Some(media) = &mut self.media else { return };
         let index = self.state.track;
-        let title = self.state.queue.get(index).map(|path| track_title(path));
+        let title = self.state.queue.get(index).map(|path| {
+            self.catalog.track(path).map_or_else(
+                || track_title(path),
+                |track| std::borrow::Cow::Borrowed(track.title.as_str()),
+            )
+        });
         if let Err(error) = media.refresh(
             title.as_ref().map(|title| (index, title.as_ref())),
             self.total,
@@ -406,6 +542,7 @@ impl eframe::App for Player {
             self.next_devices = now + DEVICE_INTERVAL;
         }
         self.sync_audio();
+        self.sync_library();
         self.layout.track_info.collect();
         #[cfg(windows)]
         self.media_keys();
