@@ -1,9 +1,14 @@
 use std::hash::{BuildHasher, RandomState};
 
-/// Keep the chosen track at the head of the unplayed part of the queue.
+/// Put the chosen track first and shuffle every other entry.
 pub fn shuffled_queue(count: usize, current: Option<usize>) -> Vec<usize> {
     let mut order: Vec<_> = (0..count).collect();
-    let start = current.filter(|&index| index < count).map_or(0, |i| i + 1);
+    let start = if let Some(index) = current.filter(|&index| index < count) {
+        order.swap(0, index);
+        1
+    } else {
+        0
+    };
     shuffle(&mut order[start..]);
     order
 }
@@ -37,12 +42,13 @@ pub(super) fn is_permutation(order: &[usize], count: usize) -> bool {
 
 #[cfg(test)]
 #[test]
-fn shuffle_preserves_prefix_and_each_occurrence() {
+fn shuffle_puts_selected_occurrence_first_and_keeps_every_entry() {
     for count in [0, 1, 2, 32] {
-        let order = shuffled_queue(count, Some(0));
+        let selected = count / 2;
+        let order = shuffled_queue(count, Some(selected));
         assert!(is_permutation(&order, count));
         if count > 0 {
-            assert_eq!(order[0], 0);
+            assert_eq!(order[0], selected);
         }
         let round = shuffled_round(count, 0);
         assert!(is_permutation(&round, count));

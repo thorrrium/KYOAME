@@ -92,6 +92,7 @@ impl Player {
         let files = player.audio_files(files);
         if !files.is_empty() {
             player.state.queue = files;
+            player.state.queue_start = 0;
             player.state.track = 0;
             player.state.position = 0.0;
             player.playing = true;
@@ -208,7 +209,7 @@ impl Player {
 
     fn load_queue(&mut self) {
         let order = self.new_queue_order(self.state.track);
-        if self.send_queue(order) && !self.state.queue.is_empty() {
+        if self.send_queue(order, self.state.queue_start) && !self.state.queue.is_empty() {
             self.cue(self.state.track, self.state.position, !self.playing);
         }
     }
@@ -221,7 +222,7 @@ impl Player {
         }
     }
 
-    fn send_queue(&mut self, order: Vec<usize>) -> bool {
+    fn send_queue(&mut self, order: Vec<usize>, start: usize) -> bool {
         let playlist = self
             .state
             .queue
@@ -232,27 +233,35 @@ impl Player {
         if self.engine.is_some() && !self.send(PlayerCommand::LoadPlaylist(playlist)) {
             return false;
         }
-        self.set_queue_order(order, self.state.shuffle)
+        self.set_queue_order(order, start)
     }
 
-    fn set_queue_order(&mut self, order: Vec<usize>, enabled: bool) -> bool {
-        if self.engine.is_some()
-            && !self.send(PlayerCommand::SetQueueOrder(enabled.then(|| order.clone())))
-        {
-            return false;
+    fn set_queue_order(&mut self, order: Vec<usize>, start: usize) -> bool {
+        if self.engine.is_some() {
+            let command = if order.is_empty() {
+                PlayerCommand::SetQueueStart(start)
+            } else {
+                PlayerCommand::SetQueueOrder(Some(order.clone()))
+            };
+            if !self.send(command) {
+                return false;
+            }
         }
+        self.state.queue_start = start;
         self.shuffle_order = order;
         true
     }
 
     fn toggle_shuffle(&mut self) {
+        self.sync_audio();
         let enabled = !self.state.shuffle;
+        let start = self.state.track;
         let order = if enabled {
-            shuffled_queue(self.state.queue.len(), Some(self.state.track))
+            shuffled_queue(self.state.queue.len(), Some(start))
         } else {
             Vec::new()
         };
-        if self.set_queue_order(order, enabled) {
+        if self.set_queue_order(order, start) {
             self.state.shuffle = enabled;
             self.shuffle_history.clear();
             if enabled && self.loaded {
@@ -270,15 +279,17 @@ impl Player {
         }
     }
 
+    fn queue_index(&self, row: usize) -> usize {
+        self.shuffle_order
+            .get(row)
+            .copied()
+            .unwrap_or_else(|| (self.state.queue_start + row) % self.state.queue.len())
+    }
+
     fn queue_paths(&self) -> Vec<PathBuf> {
-        if self.state.shuffle {
-            self.shuffle_order
-                .iter()
-                .filter_map(|&index| self.state.queue.get(index).cloned())
-                .collect()
-        } else {
-            self.state.queue.clone()
-        }
+        (0..self.state.queue.len())
+            .map(|row| self.state.queue[self.queue_index(row)].clone())
+            .collect()
     }
 
     fn cue(&mut self, track: usize, position: f64, paused: bool) {
@@ -343,7 +354,7 @@ impl Player {
                 } else {
                     let order = shuffled_round(self.state.queue.len(), self.state.track);
                     if let Some(&track) = order.first()
-                        && self.set_queue_order(order, true)
+                        && self.set_queue_order(order, track)
                     {
                         self.cue(track, 0.0, false);
                     }
@@ -481,13 +492,9 @@ impl Player {
     }
 
     fn play_catalog_queue(&mut self, queue: Vec<PathBuf>, index: usize) {
-        if self.state.queue == queue {
-            self.cue(index, 0.0, false);
-            return;
-        }
         let previous = std::mem::replace(&mut self.state.queue, queue);
         let order = self.new_queue_order(index);
-        if self.send_queue(order) {
+        if self.send_queue(order, index) {
             self.shuffle_history.clear();
             self.total = 0.0;
             self.dirty = true;
@@ -794,7 +801,40 @@ fn time_label(seconds: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::manual_target;
+    use super::{Player, manual_target};
+    use std::path::PathBuf;
+
+    #[test]
+    fn catalog_and_shuffle_switches_rebuild_the_visible_queue_from_the_selected_track() {
+        let tracks = ["a", "b", "c", "d", "e"].map(PathBuf::from);
+        let mut player = Player::with_state(Default::default());
+        player.play_catalog_queue(tracks.to_vec(), 2);
+        assert_eq!(
+            player.queue_paths(),
+            ["c", "d", "e", "a", "b"].map(PathBuf::from)
+        );
+        player.play_catalog_queue(tracks.to_vec(), 4);
+        assert_eq!(
+            player.queue_paths(),
+            ["e", "a", "b", "c", "d"].map(PathBuf::from)
+        );
+
+        player.state.track = 3;
+        player.state.position = 1.5;
+        player.toggle_shuffle();
+        let mut shuffled = player.queue_paths();
+        assert_eq!(shuffled[0], tracks[3]);
+        shuffled.sort();
+        assert_eq!(shuffled, tracks);
+
+        player.state.track = 1;
+        player.toggle_shuffle();
+        assert_eq!(
+            player.queue_paths(),
+            ["b", "c", "d", "e", "a"].map(PathBuf::from)
+        );
+        assert_eq!(player.state.position, 1.5);
+    }
 
     #[test]
     fn manual_navigation_wraps_in_both_directions() {

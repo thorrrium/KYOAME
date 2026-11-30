@@ -71,7 +71,7 @@ impl Player {
                     ) {
                         let track = order.remove(from);
                         order.insert(to, track);
-                        self.set_queue_order(order, true);
+                        self.set_queue_order(order, self.state.queue_start);
                     }
                     return;
                 }
@@ -106,16 +106,39 @@ impl Player {
                 }
             }
         }
-        let previous = self.state.queue.clone();
-        let Some((track, keep_position)) = edit(&mut self.state.queue, self.state.track, action)
-        else {
+        let mut queue = self.state.queue.clone();
+        let mut active = self.state.track;
+        let mut action = action;
+        if !self.state.shuffle && self.state.queue_start > 0 {
+            let start = self.state.queue_start;
+            let count = queue.len();
+            let row = |index| {
+                if index < count {
+                    (index + count - start) % count
+                } else {
+                    index
+                }
+            };
+            queue.rotate_left(start);
+            active = row(active);
+            action = match action {
+                Edit::Move { from, to } => Edit::Move {
+                    from: row(from),
+                    to: row(to),
+                },
+                Edit::Remove(index) => Edit::Remove(row(index)),
+                other => other,
+            };
+        }
+        let Some((track, keep_position)) = edit(&mut queue, active, action) else {
             return;
         };
         let track = next
             .and_then(|at| order.get(at.min(order.len().saturating_sub(1))))
             .copied()
             .unwrap_or(track);
-        if !self.send_queue(order) {
+        let previous = std::mem::replace(&mut self.state.queue, queue);
+        if !self.send_queue(order, 0) {
             self.state.queue = previous;
             return;
         }
@@ -164,4 +187,21 @@ fn queue_edits_preserve_the_current_occurrence_and_insert_in_order() {
     assert_eq!(queue, ["b", "a", "d", "e", "c", "a"].map(PathBuf::from));
     assert_eq!(edit(&mut queue, 1, Edit::Remove(1)), Some((1, false)));
     assert_eq!(queue[1], PathBuf::from("d"));
+}
+
+#[cfg(test)]
+#[test]
+fn editing_a_rotated_queue_uses_the_visible_row_order() {
+    let mut player = Player::with_state(Default::default());
+    player.state.queue = ["a", "b", "c", "d"].map(PathBuf::from).to_vec();
+    player.state.queue_start = 2;
+    player.state.track = 3;
+    player.state.position = 1.5;
+    player.edit_queue(Edit::Move { from: 0, to: 3 });
+    assert_eq!(
+        player.queue_paths(),
+        ["c", "a", "d", "b"].map(PathBuf::from)
+    );
+    assert_eq!(player.state.queue[player.state.track], PathBuf::from("d"));
+    assert_eq!(player.state.position, 1.5);
 }

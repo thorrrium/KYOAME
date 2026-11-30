@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct PlayerState {
     pub queue: Vec<PathBuf>,
+    pub queue_start: usize,
     pub track: usize,
     pub position: f64,
     pub volume: f32,
@@ -264,6 +265,7 @@ impl Default for PlayerState {
     fn default() -> Self {
         Self {
             queue: Vec::new(),
+            queue_start: 0,
             track: 0,
             position: 0.0,
             volume: 0.62,
@@ -304,6 +306,9 @@ pub fn load() -> io::Result<PlayerState> {
 fn decode(data: &[u8]) -> io::Result<PlayerState> {
     let mut state: PlayerState = serde_json::from_slice(data)?;
     state.track = state.track.min(state.queue.len().saturating_sub(1));
+    if state.queue_start >= state.queue.len() {
+        state.queue_start = 0;
+    }
     state.panels.menu_width = state.panels.menu_width.clamp(150.0, 560.0);
     state.panels.queue_width = state.panels.queue_width.clamp(170.0, 640.0);
     state.panels.spectrum_height = state.panels.spectrum_height.clamp(150.0, 1000.0);
@@ -342,6 +347,7 @@ mod tests {
     fn old_config_keeps_user_settings_and_defaults_new_features() -> io::Result<()> {
         let state = decode(br#"{"queue":["old.wav"],"track":99,"position":7.5,"volume":0.42}"#)?;
         assert_eq!(state.queue, [PathBuf::from("old.wav")]);
+        assert_eq!(state.queue_start, 0);
         assert_eq!(state.track, 0);
         assert_eq!(state.position, 7.5);
         assert_eq!(state.volume, 0.42);

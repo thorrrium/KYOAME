@@ -1073,7 +1073,7 @@ impl Player {
                 .auto_shrink([false, false])
                 .show_rows(ui, ROW, count, |ui, rows| {
                     for row in rows {
-                        let index = self.shuffle_order.get(row).copied().unwrap_or(row);
+                        let index = self.queue_index(row);
                         let path = &self.state.queue[index];
                         let (rect, _) =
                             ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());

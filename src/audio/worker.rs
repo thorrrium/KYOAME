@@ -45,6 +45,7 @@ pub(super) struct PlaybackSnapshot {
     pub paused: bool,
     pub repeat: RepeatMode,
     pub order: Option<Vec<usize>>,
+    pub queue_start: usize,
 }
 
 #[derive(Clone)]
@@ -72,6 +73,7 @@ pub(super) struct Worker {
     skipped_since_output: usize,
     repeat: RepeatMode,
     segments: VecDeque<BufferedSegment>,
+    queue_start: usize,
     order: Option<Arc<[usize]>>,
     announced_order: Option<Arc<[usize]>>,
 }
@@ -101,6 +103,7 @@ impl Worker {
             skipped_since_output: 0,
             repeat: RepeatMode::Off,
             segments: VecDeque::new(),
+            queue_start: 0,
             order: None,
             announced_order: None,
         }
@@ -180,6 +183,7 @@ impl Worker {
         {
             return Err("недопустимый порядок очереди".into());
         }
+        self.queue_start = 0;
         self.order = order.map(Arc::from);
         self.replan_continuation()
     }
@@ -223,6 +227,10 @@ impl Worker {
             (Some(order), RepeatMode::Off | RepeatMode::Queue) => {
                 let at = order.iter().position(|&item| item == index)?;
                 order.get(at + 1).copied()
+            }
+            (None, RepeatMode::Off) => {
+                let next = RepeatMode::Queue.after(index, self.playlist.len())?;
+                (next != self.queue_start).then_some(next)
             }
             _ => self.repeat.after(index, self.playlist.len()),
         }
@@ -327,6 +335,7 @@ impl Worker {
                     playlist: self.playlist.clone(),
                     paused: self.shared.paused.load(Ordering::Acquire),
                     repeat: self.repeat,
+                    queue_start: self.queue_start,
                     order: self
                         .segments
                         .front()
@@ -347,6 +356,7 @@ impl Worker {
                 self.current = None;
                 self.playlist = list;
                 self.order = None;
+                self.queue_start = 0;
                 self.shared.paused.store(true, Ordering::Release);
                 self.send(PlayerEvent::Stopped, true)?;
             }
@@ -356,6 +366,14 @@ impl Worker {
             }
             PlayerCommand::SetRepeat(repeat) => self.set_repeat(repeat)?,
             PlayerCommand::SetQueueOrder(order) => self.set_order(order)?,
+            PlayerCommand::SetQueueStart(start) => {
+                if start > 0 && start >= self.playlist.len() {
+                    return Err("недопустимое начало очереди".into());
+                }
+                self.queue_start = start;
+                self.order = None;
+                self.replan_continuation()?;
+            }
             PlayerCommand::Pause => {
                 self.shared.paused.store(true, Ordering::Release);
             }
@@ -391,7 +409,14 @@ impl Worker {
                 if let Some(index) = self.audible_track() {
                     self.restore_audible_order();
                     let next = self.order.as_ref().map_or_else(
-                        || (index + 1).min(self.playlist.len().saturating_sub(1)),
+                        || {
+                            let next = (index + 1) % self.playlist.len();
+                            if next == self.queue_start {
+                                index
+                            } else {
+                                next
+                            }
+                        },
                         |order| {
                             order
                                 .iter()
@@ -408,7 +433,13 @@ impl Worker {
                 if let Some(index) = self.audible_track() {
                     self.restore_audible_order();
                     let previous = self.order.as_ref().map_or_else(
-                        || index.saturating_sub(1),
+                        || {
+                            if index == self.queue_start {
+                                index
+                            } else {
+                                index.checked_sub(1).unwrap_or(self.playlist.len() - 1)
+                            }
+                        },
                         |order| {
                             order
                                 .iter()
@@ -589,6 +620,46 @@ impl Worker {
 mod tests {
     use super::*;
     use crate::audio::tests::fixture;
+
+    #[test]
+    fn disabling_shuffle_rotates_from_the_audible_track_and_plays_once() -> Result<()> {
+        let (producer, _consumer) = rtrb::RingBuffer::new(CAPACITY);
+        let shared = Arc::new(Shared::default());
+        let (_commands, rx) = std::sync::mpsc::channel();
+        let (events, incoming) = std::sync::mpsc::channel();
+        let mut worker = Worker::new(producer, shared.clone(), rx, events, 48_000);
+        let path = fixture(48_000, 2, 0.1, 440.0)?;
+        worker.command(PlayerCommand::LoadPlaylist(vec![TrackSource { path }; 4]))?;
+        worker.command(PlayerCommand::SetQueueOrder(Some(vec![2, 1, 3, 0])))?;
+        worker.command(PlayerCommand::Play(2))?;
+        for _ in 0..30 {
+            worker.pump()?;
+        }
+        assert_ne!(worker.current, Some(2));
+        shared.read.store(480, Ordering::Release);
+        worker.command(PlayerCommand::SetQueueStart(2))?;
+        for _ in 0..60 {
+            worker.pump()?;
+        }
+        let mut starts = Vec::new();
+        let mut ended = false;
+        for message in incoming.try_iter() {
+            if let Message::Boundary { epoch, event, .. } = message
+                && epoch == worker.epoch
+            {
+                match event {
+                    PlayerEvent::SegmentStart {
+                        track, start_sec, ..
+                    } => starts.push((track, start_sec)),
+                    PlayerEvent::EndOfQueue => ended = true,
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(starts, [(2, 0.01), (3, 0.0), (0, 0.0), (1, 0.0)]);
+        assert!(ended);
+        Ok(())
+    }
 
     #[test]
     fn shuffle_replans_the_audible_track_and_announces_the_next_round_at_its_boundary() -> Result<()>

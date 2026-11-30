@@ -48,6 +48,7 @@ impl RepeatMode {
 #[derive(Debug)]
 pub enum PlayerCommand {
     SetQueueOrder(Option<Vec<usize>>),
+    SetQueueStart(usize),
     Play(usize),
     Pause,
     Resume,
@@ -438,7 +439,10 @@ impl AudioEngine {
                     })
             });
         next.command(PlayerCommand::LoadPlaylist(snapshot.playlist))?;
-        next.command(PlayerCommand::SetQueueOrder(snapshot.order))?;
+        next.command(match snapshot.order {
+            Some(order) => PlayerCommand::SetQueueOrder(Some(order)),
+            None => PlayerCommand::SetQueueStart(snapshot.queue_start),
+        })?;
         next.command(PlayerCommand::SetRepeat(snapshot.repeat))?;
         if let Some((track, position, total)) = restore {
             next.cue(track, position, snapshot.paused || self.ended)?;
