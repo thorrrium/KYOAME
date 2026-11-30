@@ -54,7 +54,6 @@ pub struct Player {
     track_gain: f32,
     recent_track: Option<PathBuf>,
     effects: Option<effects::Effects>,
-    display_spectrum: viz::DisplaySpectrum,
     #[cfg(windows)]
     media: Option<super::media::Media>,
 }
@@ -126,7 +125,6 @@ impl Player {
             track_gain: 0.0,
             recent_track: None,
             effects: None,
-            display_spectrum: viz::DisplaySpectrum::default(),
             #[cfg(windows)]
             media: None,
         }
@@ -168,6 +166,7 @@ impl Player {
             });
         match result {
             Ok(engine) => {
+                engine.configure_spectrum(self.state.optics.spectrum());
                 self.engine = Some(engine);
                 self.send(PlayerCommand::SetVolume(self.state.volume));
                 self.send(PlayerCommand::SetRepeat(self.state.repeat));
@@ -615,9 +614,7 @@ impl eframe::App for Player {
             && let Some(engine) = &self.engine
         {
             let dt = since_spectrum.as_secs_f32().min(0.1);
-            self.spectrum = self
-                .display_spectrum
-                .update(engine.spectrum(), &self.state.optics, dt);
+            self.spectrum = engine.spectrum();
             let late = since_spectrum.saturating_sub(spectrum_interval);
             self.spectrum_read_at = now - late.min(spectrum_interval / 2);
             let energy =
@@ -627,11 +624,8 @@ impl eframe::App for Player {
         }
         if !visible && !self.spectrum.bands.is_empty() {
             self.spectrum = SpectrumFrame::default();
-            self.display_spectrum = viz::DisplaySpectrum::default();
         }
-        ctx.request_repaint_after(if animate {
-            Duration::from_millis(16)
-        } else if show_spectrum {
+        let repaint_after = if show_spectrum {
             spectrum_interval
                 .saturating_sub(now.duration_since(self.spectrum_read_at))
                 .max(Duration::from_millis(1))
@@ -639,6 +633,11 @@ impl eframe::App for Player {
             Duration::from_millis(50)
         } else {
             Duration::from_millis(250)
+        };
+        ctx.request_repaint_after(if animate {
+            repaint_after.min(Duration::from_millis(16))
+        } else {
+            repaint_after
         });
     }
 

@@ -2,88 +2,11 @@ use eframe::egui::{Align2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 use pslsvt_snd::audio::SpectrumFrame;
 
 use crate::{
-    persist::{Optics, SpectrumMode},
+    persist::SpectrumMode,
     ui::theme::{Palette, label_font, pixel_font},
 };
 
 use super::widgets::border;
-
-#[derive(Default)]
-pub(super) struct DisplaySpectrum {
-    targets: Vec<f32>,
-    levels: Vec<f32>,
-}
-
-impl DisplaySpectrum {
-    pub(super) fn update(
-        &mut self,
-        mut frame: SpectrumFrame,
-        optics: &Optics,
-        dt: f32,
-    ) -> SpectrumFrame {
-        if frame.bands.is_empty() || frame.peaks.is_empty() {
-            self.targets.clear();
-            self.levels.clear();
-            return frame;
-        }
-        let count = usize::from(optics.bands);
-        resize_bands(&mut frame.bands, count);
-        resize_bands(&mut frame.peaks, count);
-        let sensitivity = f32::from(optics.sensitivity) / 100.0;
-        for level in frame.bands.iter_mut().chain(&mut frame.peaks) {
-            *level = (*level * sensitivity).clamp(0.0, 1.0);
-        }
-        if optics.spread > 0 {
-            let factor = 0.3 + f32::from(optics.spread) / 100.0 * 0.4;
-            spread(&mut frame.bands, factor);
-            spread(&mut frame.peaks, factor);
-        }
-        if self.targets.len() == count && optics.gravity != 25 {
-            let relative_gravity = f32::from(optics.gravity) / 25.0;
-            for (index, value) in frame.bands.iter_mut().enumerate() {
-                let target = *value;
-                let delta = target - self.targets[index];
-                let previous = self.levels[index];
-                *value = if relative_gravity < 1.0 && target < previous {
-                    target.max(previous - f32::from(optics.gravity) / 100.0 * 2.2 * dt)
-                } else if relative_gravity > 1.0 && delta <= 0.0 {
-                    target.min((previous + delta * relative_gravity).max(0.0))
-                } else {
-                    target
-                };
-                self.targets[index] = target;
-                self.levels[index] = *value;
-                frame.peaks[index] = frame.peaks[index].max(*value);
-            }
-        } else {
-            self.targets.clone_from(&frame.bands);
-            self.levels.clone_from(&frame.bands);
-        }
-        frame
-    }
-}
-
-fn resize_bands(bands: &mut Vec<f32>, count: usize) {
-    if bands.len() == count {
-        return;
-    }
-    let source = std::mem::take(bands);
-    let length = source.len();
-    bands.extend((0..count).map(|index| {
-        let first = index * length / count;
-        let end = ((index + 1) * length).div_ceil(count);
-        source[first..end].iter().copied().fold(0.0, f32::max)
-    }));
-}
-
-fn spread(levels: &mut [f32], factor: f32) {
-    for i in 0..levels.len() - 1 {
-        levels[i + 1] = levels[i + 1].max(levels[i] * factor);
-    }
-    for i in (1..levels.len()).rev() {
-        levels[i - 1] = levels[i - 1].max(levels[i] * factor);
-    }
-}
 
 pub(super) const GLYPHS: &[char] = &[
     'ア', 'イ', 'ウ', 'エ', 'オ', 'カ', 'キ', 'ク', 'ケ', 'コ', 'サ', 'シ', 'ス', 'セ', 'ソ', 'タ',
@@ -207,11 +130,13 @@ pub(super) fn spectrum(
             }
             continue;
         }
-        let count = (level * rows as f32).round() as usize;
+        let filled = level * rows as f32;
+        let count = filled.ceil() as usize;
         for cell in 0..count {
             let fraction = cell as f32 / rows as f32;
             let top = baseline - (cell + 1) as f32 * cell_height;
             let color = band_color(p, fraction);
+            let coverage = (filled - cell as f32).min(1.0);
             if mode == SpectrumMode::Glyphs {
                 let glyph = GLYPHS[(index * 7 + cell * 3 + tick) % GLYPHS.len()];
                 painter.text(
@@ -219,13 +144,16 @@ pub(super) fn spectrum(
                     Align2::CENTER_CENTER,
                     glyph,
                     label_font(step.floor().clamp(8.0, 16.0)),
-                    color,
+                    color.gamma_multiply(coverage),
                 );
             } else {
+                let full_height = cell_height - 4.0;
+                let partial_height = full_height * coverage;
+                let highlight = 1.0 - (filled - cell as f32 - 1.0).clamp(0.0, 1.0);
                 fill(
-                    top,
-                    cell_height - 4.0,
-                    if cell + 1 == count { p.hi } else { color }.gamma_multiply(0.8),
+                    top + full_height - partial_height,
+                    partial_height,
+                    color.lerp_to_gamma(p.hi, highlight).gamma_multiply(0.8),
                 );
             }
         }
@@ -246,16 +174,32 @@ pub(super) fn spectrum(
                 Stroke::new(1.0, p.dim),
             );
         }
-    } else {
-        for (index, frequency) in ["31", "125", "500", "2K", "8K", "16K"]
-            .into_iter()
-            .enumerate()
-        {
-            let x = inner.left() + 16.0 + index as f32 / 5.0 * (inner.width() - 32.0).max(0.0);
+    } else if let Some(&last_frequency) = frame.frequencies.last() {
+        for (frequency, label) in [
+            (50.0, "50"),
+            (125.0, "125"),
+            (500.0, "500"),
+            (2_000.0, "2K"),
+            (5_000.0, "5K"),
+            (10_000.0, "10K"),
+        ] {
+            if frequency > last_frequency && frequency != 10_000.0 {
+                continue;
+            }
+            if frequency == 10_000.0 && last_frequency < 8_000.0 {
+                continue;
+            }
+            let index = frame
+                .frequencies
+                .partition_point(|&center| center < frequency);
+            let x = (inner.left() + index as f32 * step).clamp(
+                inner.left() + 12.0,
+                (inner.right() - 12.0).max(inner.left() + 12.0),
+            );
             painter.text(
                 pos2(x, inner.bottom()),
                 Align2::CENTER_BOTTOM,
-                frequency,
+                label,
                 pixel_font(8.0),
                 p.dim,
             );
@@ -271,42 +215,4 @@ fn band_color(p: Palette, level: f32) -> eframe::egui::Color32 {
     } else {
         p.acc
     }
-}
-
-#[cfg(test)]
-#[test]
-fn display_optics_preserve_defaults_and_apply_band_count_sensitivity_and_spread() {
-    let mut display = DisplaySpectrum::default();
-    let frame = SpectrumFrame {
-        bands: vec![0.0; 40],
-        peaks: vec![0.0; 40],
-        ..Default::default()
-    };
-    let mut sample = frame;
-    sample.bands[12] = 0.5;
-    sample.peaks[12] = 0.6;
-    let default = display.update(sample.clone(), &Optics::default(), 0.03);
-    assert_eq!(default.bands, sample.bands);
-    assert_eq!(default.peaks, sample.peaks);
-    let optics = Optics {
-        bands: 64,
-        sensitivity: 160,
-        spread: 100,
-        ..Optics::default()
-    };
-    let changed = display.update(sample, &optics, 0.03);
-    assert_eq!(changed.bands.len(), 64);
-    assert!(
-        changed
-            .bands
-            .iter()
-            .all(|&level| (0.0..=1.0).contains(&level))
-    );
-    assert!(
-        changed
-            .bands
-            .iter()
-            .any(|&level| (level - 0.8).abs() < 1e-6)
-    );
-    assert!(changed.bands.iter().filter(|&&level| level > 0.01).count() > 3);
 }

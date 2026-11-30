@@ -88,9 +88,10 @@ pub enum PlayerEvent {
 
 #[derive(Default, Clone)]
 pub struct SpectrumFrame {
-    /// Forty normalized display heights after attack/gravity.
+    /// Normalized display heights in ascending frequency order.
     pub bands: Vec<f32>,
     pub peaks: Vec<f32>,
+    pub frequencies: Vec<f32>,
     /// Linear stereo RMS after EQ/preamp, before volume and output clamp.
     pub rms: f32,
     /// Normalized VU level; red begins at 0.75.
@@ -389,6 +390,7 @@ impl AudioEngine {
 
     fn switch_output(&mut self, name: Option<&str>) -> Result<()> {
         let mut next = Self::open(self.requested_rate, name)?;
+        next.configure_spectrum(self.spectrum.settings());
         let eq = self.eq_state();
         for (index, db) in eq.gains_db.into_iter().enumerate() {
             next.shared.eq.set_band(index, db)?;
@@ -574,6 +576,10 @@ impl AudioEngine {
 
     pub fn spectrum(&self) -> SpectrumFrame {
         self.spectrum.frame()
+    }
+
+    pub fn configure_spectrum(&self, settings: super::SpectrumSettings) {
+        self.spectrum.configure(settings);
     }
 
     pub fn eq_state(&self) -> EqState {

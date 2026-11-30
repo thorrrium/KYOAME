@@ -58,7 +58,8 @@ pub struct Optics {
     pub film: u8,
     pub bands: u8,
     pub fps: u8,
-    pub gravity: u8,
+    pub gravity: f32,
+    pub smoothing_ms: u16,
     pub spread: u8,
     pub sensitivity: u16,
     pub depth: u8,
@@ -66,6 +67,7 @@ pub struct Optics {
 
 impl Default for Optics {
     fn default() -> Self {
+        let spectrum = pslsvt_snd::audio::SpectrumSettings::default();
         Self {
             grid: true,
             rain: true,
@@ -79,17 +81,29 @@ impl Default for Optics {
             vignette: true,
             retrace: true,
             film: 1,
-            bands: 40,
-            fps: 30,
-            gravity: 25,
-            spread: 0,
-            sensitivity: 100,
+            bands: spectrum.bands,
+            fps: spectrum.fps,
+            gravity: spectrum.gravity,
+            smoothing_ms: spectrum.smoothing_ms,
+            spread: spectrum.spread,
+            sensitivity: spectrum.sensitivity,
             depth: 34,
         }
     }
 }
 
 impl Optics {
+    pub fn spectrum(&self) -> pslsvt_snd::audio::SpectrumSettings {
+        pslsvt_snd::audio::SpectrumSettings {
+            bands: self.bands,
+            fps: self.fps,
+            gravity: self.gravity,
+            smoothing_ms: self.smoothing_ms,
+            spread: self.spread,
+            sensitivity: self.sensitivity,
+        }
+    }
+
     fn clamp(&mut self) {
         self.rain_speed = self.rain_speed.clamp(1, 20);
         self.rain_density = self.rain_density.clamp(10, 100);
@@ -98,12 +112,33 @@ impl Optics {
         self.scan = self.scan.clamp(0.0, 2.0);
         self.film = self.film.min(100);
         self.bands = self.bands.clamp(16, 64);
-        self.fps = self.fps.clamp(10, 60);
-        self.gravity = self.gravity.clamp(1, 100);
+        self.fps = self.fps.clamp(10, 120);
+        self.gravity = self.gravity.clamp(0.0, 200.0);
+        self.smoothing_ms = self.smoothing_ms.min(500);
         self.spread = self.spread.min(100);
         self.sensitivity = self.sensitivity.clamp(50, 200);
         self.depth = self.depth.clamp(12, 60);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn spectrum_optics_load_old_and_new_values() -> serde_json::Result<()> {
+    let old: Optics = serde_json::from_str(r#"{"fps":30,"gravity":25,"spread":47}"#)?;
+    assert_eq!(old.fps, 30);
+    assert_eq!(old.gravity, 25.0);
+    assert_eq!(old.spread, 47);
+    assert_eq!(old.smoothing_ms, 45);
+
+    let mut configured: Optics =
+        serde_json::from_str(r#"{"fps":120,"gravity":125.5,"smoothing_ms":501}"#)?;
+    configured.clamp();
+    assert_eq!(configured.fps, 120);
+    assert_eq!(configured.gravity, 125.5);
+    assert_eq!(configured.smoothing_ms, 500);
+    let saved: Optics = serde_json::from_str(&serde_json::to_string(&configured)?)?;
+    assert!(saved.spectrum() == configured.spectrum());
+    Ok(())
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]

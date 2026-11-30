@@ -9,6 +9,7 @@ use super::{Player, widgets::label};
 impl Player {
     pub(super) fn optics_settings(&mut self, ui: &mut Ui, p: Palette) {
         let optics = &mut self.state.optics;
+        let previous_spectrum = optics.spectrum();
         egui::CollapsingHeader::new("ЭЛТ").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 self.dirty |= ui.checkbox(&mut optics.grain, "Зерно").changed();
@@ -70,11 +71,51 @@ impl Player {
             });
         });
         egui::CollapsingHeader::new("ВИЗУАЛИЗАТОР").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            let width = ui.ctx().content_rect().right() - ui.cursor().left();
+            let columns = (width / 126.0).floor().clamp(1.0, 3.0) as usize;
+            egui::Grid::new("spectrum-faders").show(ui, |ui| {
+                let mut column = 0;
+                let mut next_column = |ui: &mut Ui| {
+                    column += 1;
+                    if column == columns {
+                        ui.end_row();
+                        column = 0;
+                    }
+                };
                 self.dirty |= fader(ui, p, "ПОЛОС", &mut optics.bands, 16..=64, "", 1.0);
-                self.dirty |= fader(ui, p, "FPS", &mut optics.fps, 10..=60, "", 1.0);
-                self.dirty |= fader(ui, p, "ГРАВИТАЦИЯ", &mut optics.gravity, 1..=100, "", 1.0);
-                self.dirty |= fader(ui, p, "СГЛАЖИВАНИЕ", &mut optics.spread, 0..=100, "%", 1.0);
+                next_column(ui);
+                self.dirty |= fader(ui, p, "FPS", &mut optics.fps, 10..=120, "", 1.0);
+                next_column(ui);
+                self.dirty |= fader(
+                    ui,
+                    p,
+                    "ГРАВИТАЦИЯ",
+                    &mut optics.gravity,
+                    0.0..=200.0,
+                    "%",
+                    0.1,
+                );
+                next_column(ui);
+                self.dirty |= fader(
+                    ui,
+                    p,
+                    "ПЛАВНОСТЬ",
+                    &mut optics.smoothing_ms,
+                    0..=500,
+                    " мс",
+                    1.0,
+                );
+                next_column(ui);
+                self.dirty |= fader(
+                    ui,
+                    p,
+                    "СОСЕДНИЕ ПОЛОСЫ",
+                    &mut optics.spread,
+                    0..=100,
+                    "%",
+                    1.0,
+                );
+                next_column(ui);
                 self.dirty |= fader(
                     ui,
                     p,
@@ -84,9 +125,18 @@ impl Player {
                     "%",
                     1.0,
                 );
+                next_column(ui);
                 self.dirty |= fader(ui, p, "ГЛУБИНА ФОНА", &mut optics.depth, 12..=60, "%", 1.0);
+                ui.end_row();
             });
         });
+        let spectrum = optics.spectrum();
+        if spectrum != previous_spectrum
+            && let Some(engine) = &self.engine
+        {
+            engine.configure_spectrum(spectrum);
+            ui.ctx().request_repaint();
+        }
     }
 }
 

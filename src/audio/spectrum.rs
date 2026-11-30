@@ -14,54 +14,253 @@ use std::{
     time::{Duration, Instant},
 };
 
-const N: usize = 2048;
-const BANDS: usize = 40;
-const PERIOD: Duration = Duration::from_nanos(1_000_000_000 / 30);
+const MIN_FREQUENCY: f32 = 50.0;
+const MAX_FREQUENCY: f32 = 10_000.0;
+const BASS_CUTOFF: f32 = 100.0;
+const REST_LEVEL: f32 = 0.85;
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct SpectrumSettings {
+    pub bands: u8,
+    pub fps: u8,
+    pub gravity: f32,
+    pub smoothing_ms: u16,
+    pub spread: u8,
+    pub sensitivity: u16,
+}
+
+impl Default for SpectrumSettings {
+    fn default() -> Self {
+        Self {
+            bands: 40,
+            fps: 60,
+            gravity: 25.0,
+            smoothing_ms: 45,
+            spread: 0,
+            sensitivity: 100,
+        }
+    }
+}
+
+impl SpectrumSettings {
+    fn clamped(self) -> Self {
+        Self {
+            bands: self.bands.clamp(16, 64),
+            fps: self.fps.clamp(10, 120),
+            gravity: if self.gravity.is_finite() {
+                self.gravity.clamp(0.0, 200.0)
+            } else {
+                Self::default().gravity
+            },
+            smoothing_ms: self.smoothing_ms.min(500),
+            spread: self.spread.min(100),
+            sensitivity: self.sensitivity.clamp(50, 200),
+        }
+    }
+
+    fn period(self) -> Duration {
+        Duration::from_secs_f64(1.0 / f64::from(self.fps))
+    }
+}
 
 fn vu_level(rms: f32) -> f32 {
     ((20.0 * (rms + 1e-4).log10() + 60.0) / 60.0).clamp(0.0, 1.0)
 }
 
-struct Analyzer {
+struct FftWindow {
     fft: Arc<dyn RealToComplex<f32>>,
     input: Vec<f32>,
     output: Vec<Complex32>,
     scratch: Vec<Complex32>,
-    window: [f32; N],
-    history: [Frame; N],
-    cursor: usize,
-    last: Option<(u64, u64, bool)>,
-    ranges: [(usize, usize); BANDS],
-    bands: [f32; BANDS],
-    peaks: [f32; BANDS],
-    held_until: [f64; BANDS],
+    hann: Vec<f32>,
+    power: Vec<f32>,
+    bin_width: f32,
 }
 
-impl Analyzer {
-    fn new(rate: u32) -> Self {
-        let fft = RealFftPlanner::new().plan_fft_forward(N);
-        let bw = rate as f32 / N as f32;
-        let lo = (50.0 / bw).round().max(1.0);
-        let hi = (10_000.0 / bw).round().min((N / 2 - 2) as f32).max(lo);
+impl FftWindow {
+    fn new(size: usize, rate: u32) -> Self {
+        let fft = RealFftPlanner::new().plan_fft_forward(size);
         Self {
             input: fft.make_input_vec(),
             output: fft.make_output_vec(),
             scratch: fft.make_scratch_vec(),
             fft,
-            window: std::array::from_fn(|i| 0.5 - 0.5 * (TAU * i as f32 / N as f32).cos()),
-            history: [[0.0; 2]; N],
+            hann: (0..size)
+                .map(|i| 0.5 - 0.5 * (TAU * i as f32 / size as f32).cos())
+                .collect(),
+            power: vec![0.0; size / 2 + 1],
+            bin_width: rate as f32 / size as f32,
+        }
+    }
+
+    fn measure(&mut self, history: &[Frame], cursor: usize) -> Result<[f32; 2]> {
+        self.power.fill(0.0);
+        let size = self.input.len();
+        let start = (cursor + history.len() - size) % history.len();
+        let mut mean_squares = [0.0; 2];
+        // Analyze both channels independently so opposite-phase stereo stays visible.
+        for (channel, mean_square) in mean_squares.iter_mut().enumerate() {
+            for (i, input) in self.input.iter_mut().enumerate() {
+                let value = history[(start + i) & (history.len() - 1)][channel];
+                *mean_square += value * value;
+                *input = value * self.hann[i];
+            }
+            *mean_square /= size as f32;
+            self.fft
+                .process_with_scratch(&mut self.input, &mut self.output, &mut self.scratch)
+                .map_err(|e| format!("ошибка FFT: {e}"))?;
+            for (sum, bin) in self.power.iter_mut().zip(&self.output) {
+                *sum += bin.norm_sqr() * 0.5;
+            }
+        }
+        Ok(mean_squares)
+    }
+}
+
+struct Band {
+    bass: bool,
+    bins: std::ops::Range<usize>,
+    center_hz: f32,
+    weight: f32,
+}
+
+impl Band {
+    fn measure(&self, bass: &FftWindow, main: &FftWindow) -> f32 {
+        let window = if self.bass { bass } else { main };
+        let magnitude: f32 = window.power[self.bins.clone()]
+            .iter()
+            .map(|power| power.sqrt())
+            .sum();
+        magnitude * self.weight
+    }
+}
+
+fn append_bands(
+    bands: &mut Vec<Band>,
+    window: &FftWindow,
+    bass: bool,
+    count: usize,
+    low: f32,
+    high: f32,
+) {
+    let width = window.bin_width;
+    let mut first = (low / width).ceil().max(1.0) as usize;
+    let last = (high / width).ceil().min(window.power.len() as f32) as usize;
+    for index in 1..=count {
+        let edge = low * (high / low).powf(index as f32 / count as f32);
+        // Reserve one distinct bin for each remaining bar when rounding the boundaries.
+        let end = ((edge / width).ceil() as usize).clamp(first + 1, last - (count - index));
+        let center_hz = ((first + end - 1) as f32 * 0.5) * width;
+        let frequency_weight = (center_hz / 1_000.0).powf(0.85);
+        bands.push(Band {
+            bass,
+            bins: first..end,
+            center_hz,
+            weight: 4.0 * frequency_weight / (window.input.len() * (end - first)) as f32,
+        });
+        first = end;
+    }
+}
+
+#[derive(Clone, Default)]
+struct Motion {
+    height: f32,
+    fall_from: f32,
+    fall_elapsed: f32,
+    peak: f32,
+    peak_hold: f32,
+}
+
+impl Motion {
+    fn advance(&mut self, target: f32, settings: SpectrumSettings, dt: f32) {
+        self.fall_elapsed += dt;
+        let progress = self.fall_elapsed / 0.16;
+        let falling =
+            self.fall_from * (1.0 - settings.gravity / 100.0 * progress * progress).max(0.0);
+        if target >= falling || settings.gravity == 0.0 {
+            self.fall_from = target;
+            self.fall_elapsed = 0.0;
+        }
+        let target = if self.fall_elapsed == 0.0 {
+            target
+        } else {
+            falling
+        };
+        let smoothing = f32::from(settings.smoothing_ms) / 1_000.0;
+        let time_constant = if target > self.height {
+            smoothing * 0.25
+        } else {
+            smoothing
+        };
+        let response = if time_constant == 0.0 {
+            1.0
+        } else {
+            1.0 - (-dt / time_constant).exp()
+        };
+        self.height += (target - self.height) * response;
+        if self.height >= self.peak {
+            self.peak = self.height;
+            self.peak_hold = 0.18;
+        } else {
+            let falling = (dt - self.peak_hold).max(0.0);
+            self.peak_hold = (self.peak_hold - dt).max(0.0);
+            self.peak = (self.peak - 1.6 * falling).max(self.height);
+        }
+    }
+}
+
+struct Analyzer {
+    main: FftWindow,
+    bass: FftWindow,
+    history: Vec<Frame>,
+    cursor: usize,
+    last: Option<(u64, u64, bool)>,
+    bands: Vec<Band>,
+    motion: Vec<Motion>,
+    targets: Vec<f32>,
+    auto_gain: Option<f32>,
+}
+
+impl Analyzer {
+    fn new(rate: u32, count: u8) -> Self {
+        let size = 2048 * rate.div_ceil(48_000).next_power_of_two().clamp(1, 8) as usize;
+        let mut analyzer = Self {
+            main: FftWindow::new(size, rate),
+            bass: FftWindow::new(2 * size, rate),
+            history: vec![[0.0; 2]; 2 * size],
             cursor: 0,
             last: None,
-            ranges: std::array::from_fn(|i| {
-                let a = lo + (hi - lo) * (i as f32 / BANDS as f32).powf(1.8);
-                let b = lo + (hi - lo) * ((i + 1) as f32 / BANDS as f32).powf(1.8);
-                let start = (a.floor() as usize).clamp(1, N / 2 - 1);
-                (start, (b.ceil() as usize).max(start + 1).min(N / 2 - 1))
-            }),
-            bands: [0.0; BANDS],
-            peaks: [0.0; BANDS],
-            held_until: [0.0; BANDS],
-        }
+            bands: Vec::new(),
+            motion: Vec::new(),
+            targets: Vec::new(),
+            auto_gain: None,
+        };
+        analyzer.set_bands(count);
+        analyzer
+    }
+
+    fn set_bands(&mut self, count: u8) {
+        let count = usize::from(count);
+        let high = MAX_FREQUENCY.min(self.main.bin_width * (self.main.power.len() - 1) as f32);
+        let low = MIN_FREQUENCY.min(high * 0.1);
+        let split = BASS_CUTOFF.min(high * 0.25);
+        let bass_width = self.bass.bin_width;
+        let bass_bins = (split / bass_width).ceil() as usize - (low / bass_width).ceil() as usize;
+        let bass_share = ((split / low).ln() / (high / low).ln() * count as f32).round();
+        let bass_count = (bass_share as usize).min(bass_bins).min(count - 1);
+        self.bands.clear();
+        append_bands(&mut self.bands, &self.bass, true, bass_count, low, split);
+        let main_low = if bass_count > 0 { split } else { low };
+        append_bands(
+            &mut self.bands,
+            &self.main,
+            false,
+            count - bass_count,
+            main_low,
+            high,
+        );
+        self.motion = vec![Motion::default(); count];
+        self.targets = vec![0.0; count];
     }
 
     fn push(&mut self, sample: Sample) {
@@ -70,85 +269,57 @@ impl Analyzer {
         }) {
             // Neither seek boundaries nor observation gaps may mix unrelated windows.
             self.history.fill([0.0; 2]);
-            self.bands.fill(0.0);
-            self.peaks.fill(0.0);
-            self.held_until.fill(0.0);
+            self.motion.fill(Motion::default());
+            self.auto_gain = None;
         }
         self.history[self.cursor] = sample.frame;
-        self.cursor = (self.cursor + 1) % N;
+        self.cursor = (self.cursor + 1) % self.history.len();
         self.last = Some((sample.sequence, sample.epoch, sample.live));
     }
 
-    fn targets(&mut self, sensitivity: f32, monstercat: f32) -> Result<([f32; BANDS], [f32; 2])> {
-        let mut power = [0.0_f32; N / 2 + 1];
-        let mut mean_squares = [0.0; 2];
-        // Analyze channels separately: opposite-phase stereo must not disappear.
-        for (channel, mean_square) in mean_squares.iter_mut().enumerate() {
-            for i in 0..N {
-                let value = self.history[(self.cursor + i) % N][channel];
-                *mean_square += value * value;
-                self.input[i] = value * self.window[i];
-            }
-            *mean_square /= N as f32;
-            self.fft
-                .process_with_scratch(&mut self.input, &mut self.output, &mut self.scratch)
-                .map_err(|e| format!("ошибка FFT: {e}"))?;
-            for (sum, bin) in power.iter_mut().zip(&self.output) {
-                *sum += bin.norm_sqr() * 0.5;
-            }
+    fn measure(&mut self) -> Result<[f32; 2]> {
+        let mean_squares = self.main.measure(&self.history, self.cursor)?;
+        self.bass.measure(&self.history, self.cursor)?;
+        for (target, band) in self.targets.iter_mut().zip(&self.bands) {
+            *target = band.measure(&self.bass, &self.main);
         }
-        let mut targets = std::array::from_fn(|i| {
-            let (a, b) = self.ranges[i];
-            let max_power = power[a..=b].iter().copied().fold(0.0, f32::max);
-            // Hann coherent gain is 1/2. Reference Analyser defaults: -100..-30 dB.
-            let amplitude = max_power.sqrt() * 4.0 / N as f32;
-            let db = 20.0 * amplitude.max(1e-10).log10();
-            (((db + 100.0) / 70.0).clamp(0.0, 1.0) * sensitivity).clamp(0.0, 1.0)
-        });
-        if monstercat > 0.0 {
-            let spread = 0.3 + monstercat / 100.0 * 0.4;
-            for i in 0..BANDS {
-                let height = targets[i];
-                for j in (0..i).rev() {
-                    let value = height * spread.powi((i - j) as i32);
-                    if value <= targets[j] {
-                        break;
-                    }
-                    targets[j] = value;
-                }
-                for (j, target) in targets.iter_mut().enumerate().skip(i + 1) {
-                    let value = height * spread.powi((j - i) as i32);
-                    if value <= *target {
-                        break;
-                    }
-                    *target = value;
-                }
-            }
-        }
-        Ok((targets, mean_squares))
+        Ok(mean_squares)
     }
 
-    fn animate(&mut self, targets: [f32; BANDS], now: f64, dt: f32) {
-        for (i, target) in targets.into_iter().enumerate() {
-            self.bands[i] = if target > self.bands[i] {
-                self.bands[i] + (target - self.bands[i]) * 0.65
-            } else {
-                target.max(self.bands[i] - 0.25 * 2.2 * dt)
-            };
-            if self.bands[i] > self.peaks[i] {
-                self.peaks[i] = self.bands[i];
-                self.held_until[i] = now + 0.9;
-            } else {
-                // Charge only the portion of this interval after the hold expires.
-                let falling = (now - self.held_until[i]).clamp(0.0, dt as f64) as f32;
-                self.peaks[i] = (self.peaks[i] - 0.24 * falling).max(0.0);
+    fn scale(&mut self, dt: f32, sensitivity: u16) {
+        let max = self.targets.iter().copied().fold(0.0, f32::max);
+        if max >= 1e-5 {
+            let desired = (REST_LEVEL / max).clamp(0.25, 2_000.0);
+            let gain = self.auto_gain.get_or_insert(desired);
+            // Keep successive beats distinct. Reduce gain quickly and restore it slowly.
+            let seconds = if desired < *gain { 0.12 } else { 3.0 };
+            *gain += (desired - *gain) * (1.0 - (-dt / seconds).exp());
+        }
+        let gain = self.auto_gain.unwrap_or(1.0) * f32::from(sensitivity) / 100.0;
+        for target in &mut self.targets {
+            *target = (*target * gain).clamp(0.0, 1.0);
+        }
+    }
+
+    fn animate(&mut self, settings: SpectrumSettings, dt: f32) {
+        if settings.spread > 0 {
+            let spread = 0.3 + f32::from(settings.spread) / 100.0 * 0.4;
+            for i in 1..self.targets.len() {
+                self.targets[i] = self.targets[i].max(self.targets[i - 1] * spread);
             }
+            for i in (1..self.targets.len()).rev() {
+                self.targets[i - 1] = self.targets[i - 1].max(self.targets[i] * spread);
+            }
+        }
+        for (motion, &target) in self.motion.iter_mut().zip(&self.targets) {
+            motion.advance(target, settings, dt);
         }
     }
 }
 
 pub(super) struct Spectrum {
     latest: Arc<Mutex<SpectrumFrame>>,
+    settings: Arc<Mutex<SpectrumSettings>>,
     stop: Arc<AtomicBool>,
     dropped: Arc<AtomicU64>,
     worker: Option<JoinHandle<()>>,
@@ -158,17 +329,21 @@ impl Spectrum {
     pub fn new(rate: u32) -> Result<(Tap, Self)> {
         let (tap, mut consumer) = Tap::new();
         let latest = Arc::new(Mutex::new(SpectrumFrame::default()));
+        let settings = Arc::new(Mutex::new(SpectrumSettings::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let worker_latest = Arc::clone(&latest);
+        let worker_settings = Arc::clone(&settings);
         let worker_stop = Arc::clone(&stop);
         let dropped = Arc::clone(&tap.dropped);
         let worker = thread::Builder::new()
             .name("audio-spectrum".into())
             .spawn(move || {
-                let mut analyzer = Analyzer::new(rate);
+                let mut active = SpectrumSettings::default();
+                let mut analyzer = Analyzer::new(rate, active.bands);
                 let start = Instant::now();
                 let mut previous = start;
-                let mut next = start + PERIOD;
+                let mut period = active.period();
+                let mut next = start + period;
                 let mut last_data = start;
                 let mut sequence = 0;
                 while !worker_stop.load(Ordering::Acquire) {
@@ -180,6 +355,19 @@ impl Spectrum {
                         }
                     }
                     let now = Instant::now();
+                    let settings = *worker_settings
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if settings != active {
+                        if settings.bands != active.bands {
+                            analyzer.set_bands(settings.bands);
+                        }
+                        if settings.fps != active.fps {
+                            period = settings.period();
+                            next = previous + period;
+                        }
+                        active = settings;
+                    }
                     if available > 0 {
                         last_data = now;
                     }
@@ -187,55 +375,69 @@ impl Spectrum {
                         let live = analyzer.last.is_some_and(|(_, _, live)| live);
                         // An empty/stalled tap cannot keep displaying stale RMS forever.
                         if now.duration_since(last_data)
-                            > Duration::from_secs_f64(N as f64 / rate as f64)
+                            > Duration::from_secs_f64(analyzer.history.len() as f64 / rate as f64)
                         {
                             analyzer.history.fill([0.0; 2]);
                         }
-                        let result = analyzer.targets(1.0, 0.0);
-                        let (mut targets, mean_squares, error) = match result {
-                            Ok((targets, mean_squares)) => (targets, mean_squares, None),
-                            Err(error) => ([0.0; BANDS], [0.0; 2], Some(error)),
-                        };
+                        let dt = now.duration_since(previous).as_secs_f32();
                         let elapsed = now.duration_since(start).as_secs_f64();
-                        if !live {
+                        let mut error = None;
+                        let mean_squares = if live {
+                            match analyzer.measure() {
+                                Ok(mean_squares) => {
+                                    analyzer.scale(dt, active.sensitivity);
+                                    mean_squares
+                                }
+                                Err(details) => {
+                                    analyzer.targets.fill(0.0);
+                                    error = Some(details);
+                                    [0.0; 2]
+                                }
+                            }
+                        } else {
                             // Visual-only demo: never enters the tap or the device output.
-                            targets = std::array::from_fn(|i| {
+                            let count = analyzer.targets.len() as f32;
+                            let sensitivity = f32::from(active.sensitivity) / 100.0;
+                            for (i, target) in analyzer.targets.iter_mut().enumerate() {
                                 let phase = i as f32 * 2.399_963;
                                 let t = elapsed as f32;
-                                ((1.0 - i as f32 / BANDS as f32 * 0.75)
+                                let level = (1.0 - i as f32 / count * 0.75)
                                     * (0.42
                                         + 0.42 * (t * 1.1 * (0.7 + i as f32 * 0.03) + phase).sin()
                                         + 0.18 * (t * 3.7 + phase * 3.0).sin())
-                                    + 0.06)
-                                    .clamp(0.0, 1.0)
-                            });
-                        }
-                        analyzer.animate(
-                            targets,
-                            elapsed,
-                            now.duration_since(previous).as_secs_f32(),
-                        );
+                                    + 0.06;
+                                *target = (level * sensitivity).clamp(0.0, 1.0);
+                            }
+                            [0.0; 2]
+                        };
+                        analyzer.animate(active, dt);
                         sequence += 1;
                         let rms = ((mean_squares[0] + mean_squares[1]) * 0.5).sqrt();
-                        let frame = SpectrumFrame {
-                            bands: analyzer.bands.to_vec(),
-                            peaks: analyzer.peaks.to_vec(),
-                            rms,
-                            vu: vu_level(rms),
-                            vu_stereo: mean_squares.map(|power| vu_level(power.sqrt())),
-                            live,
-                            sequence,
-                            error,
-                        };
                         match worker_latest.lock() {
-                            Ok(mut latest) => *latest = frame,
+                            Ok(mut latest) => {
+                                latest.bands.clear();
+                                latest
+                                    .bands
+                                    .extend(analyzer.motion.iter().map(|band| band.height));
+                                latest.peaks.clear();
+                                latest
+                                    .peaks
+                                    .extend(analyzer.motion.iter().map(|band| band.peak));
+                                latest.frequencies.clear();
+                                latest
+                                    .frequencies
+                                    .extend(analyzer.bands.iter().map(|band| band.center_hz));
+                                latest.rms = rms;
+                                latest.vu = vu_level(rms);
+                                latest.vu_stereo = mean_squares.map(|power| vu_level(power.sqrt()));
+                                latest.live = live;
+                                latest.sequence = sequence;
+                                latest.error = error;
+                            }
                             Err(_) => break,
                         }
                         previous = now;
-                        next += PERIOD;
-                        if next <= now {
-                            next = now + PERIOD;
-                        }
+                        next = (next + period).max(now + period / 2);
                     }
                     thread::sleep(Duration::from_millis(1));
                 }
@@ -245,6 +447,7 @@ impl Spectrum {
             tap,
             Self {
                 latest,
+                settings,
                 stop,
                 dropped,
                 worker: Some(worker),
@@ -260,6 +463,20 @@ impl Spectrum {
                 ..Default::default()
             },
         }
+    }
+
+    pub fn settings(&self) -> SpectrumSettings {
+        *self
+            .settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn configure(&self, settings: SpectrumSettings) {
+        *self
+            .settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = settings.clamped();
     }
 
     pub fn dropped(&self) -> u64 {
@@ -291,11 +508,11 @@ impl Drop for Spectrum {
 mod tests {
     use super::*;
 
-    fn tone(analyzer: &mut Analyzer, bin: usize, amplitude: f32, right: f32) {
-        for i in 0..N {
-            let x = amplitude * (TAU * bin as f32 * i as f32 / N as f32).sin();
+    fn tone(analyzer: &mut Analyzer, frequency: f32, rate: u32, amplitude: f32) {
+        for i in 0..analyzer.history.len() {
+            let x = amplitude * (TAU * frequency * i as f32 / rate as f32).sin();
             analyzer.push(Sample {
-                frame: [x, x * right],
+                frame: [x, -x],
                 sequence: i as u64,
                 epoch: 0,
                 live: true,
@@ -304,84 +521,100 @@ mod tests {
     }
 
     #[test]
-    fn hann_fft_sine_grid_matches_bins_and_stereo_rms() {
-        for rate in [44_100, 48_000, 96_000] {
-            for bin in [4, 11, 43, 97, 180] {
-                let mut analyzer = Analyzer::new(rate);
-                tone(&mut analyzer, bin, 0.01, -1.0);
-                let (targets, mean_squares) = analyzer.targets(1.0, 0.0).unwrap();
-                for power in mean_squares {
-                    assert!((power.sqrt() - 0.01 / 2.0_f32.sqrt()).abs() < 1e-6);
-                }
-                let expected = 60.0 / 70.0; // -40 dB amplitude in the -100..-30 dB display range.
-                for (i, &(a, b)) in analyzer.ranges.iter().enumerate() {
-                    if (a..=b).contains(&bin) {
-                        assert!(
-                            (targets[i] - expected).abs() < 1e-4,
-                            "{rate} Hz bin {bin} band {i}"
-                        );
-                    }
-                }
-                let maximum = targets.into_iter().fold(0.0, f32::max);
-                assert!((maximum - expected).abs() < 1e-4);
+    fn logarithmic_bands_are_distinct_and_bass_tones_land_in_different_bars() {
+        for rate in [8_000, 44_100, 48_000, 96_000, 192_000] {
+            for count in [16, 40, 64] {
+                let analyzer = Analyzer::new(rate, count);
+                assert_eq!(analyzer.bands.len(), usize::from(count));
+                assert!(analyzer.bands.windows(2).all(|pair| {
+                    pair[0].center_hz < pair[1].center_hz
+                        && (pair[0].bass != pair[1].bass || pair[0].bins.end == pair[1].bins.start)
+                }));
             }
         }
-    }
-
-    #[test]
-    fn silence_sensitivity_monstercat_and_one_channel_rms() {
-        let mut analyzer = Analyzer::new(48_000);
-        let (silent, mean_squares) = analyzer.targets(1.0, 0.0).unwrap();
-        assert_eq!(silent, [0.0; BANDS]);
-        assert_eq!(mean_squares, [0.0; 2]);
-        tone(&mut analyzer, 43, 0.01, 0.0);
-        let (base, mean_squares) = analyzer.targets(1.0, 0.0).unwrap();
-        assert!((mean_squares[0].sqrt() - 0.01 / 2.0_f32.sqrt()).abs() < 1e-6);
-        assert_eq!(mean_squares[1], 0.0);
-        let (half, _) = analyzer.targets(0.5, 0.0).unwrap();
-        let (spread, _) = analyzer.targets(1.0, 100.0).unwrap();
-        for i in 0..BANDS {
-            assert!((half[i] - base[i] * 0.5).abs() < 1e-6);
-            assert!(spread[i] >= base[i]);
+        let mut analyzer = Analyzer::new(48_000, 64);
+        for frequency in [58.59375, 93.75] {
+            tone(&mut analyzer, frequency, 48_000, 0.1);
+            let [left, right] = analyzer.measure().unwrap();
+            assert_eq!(left, right);
+            assert!(left > 0.004);
+            let peak = analyzer
+                .targets
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| a.total_cmp(b))
+                .unwrap()
+                .0;
+            assert_eq!(analyzer.bands[peak].center_hz, frequency);
         }
-        assert!(spread.iter().zip(base).any(|(x, y)| *x > y + 0.01));
     }
 
     #[test]
-    fn reference_band_boundaries_attack_gravity_and_peak_hold() {
-        let mut analyzer = Analyzer::new(48_000);
-        assert_eq!(analyzer.ranges[0], (2, 3));
-        assert_eq!(analyzer.ranges[39].1, 427);
-        analyzer.animate([1.0; BANDS], 0.0, 1.0 / 30.0);
-        assert_eq!(analyzer.bands, [0.65; BANDS]);
-        analyzer.animate([0.0; BANDS], 0.5, 0.5);
-        assert!((analyzer.bands[0] - 0.375).abs() < 1e-6);
-        assert_eq!(analyzer.peaks[0], 0.65);
-        analyzer.animate([0.0; BANDS], 1.0, 0.5);
-        assert!((analyzer.peaks[0] - (0.65 - 0.24 * 0.1)).abs() < 1e-6);
-        analyzer.animate([0.0; BANDS], 2.0, 1.0);
-        assert_eq!(analyzer.bands[0], 0.0);
-        assert!((analyzer.peaks[0] - 0.386).abs() < 1e-6);
+    fn auto_gain_preserves_quieter_beats_and_ignores_silence() {
+        let mut analyzer = Analyzer::new(48_000, 40);
+        analyzer.targets[10] = 0.01;
+        analyzer.scale(0.016, 100);
+        assert!((analyzer.targets[10] - REST_LEVEL).abs() < 1e-6);
+        let initial_gain = analyzer.auto_gain;
+        analyzer.targets.fill(0.0);
+        analyzer.scale(0.1, 100);
+        assert_eq!(analyzer.auto_gain, initial_gain);
+        analyzer.targets[10] = 0.005;
+        analyzer.scale(0.016, 100);
+        assert!((0.4..0.45).contains(&analyzer.targets[10]));
+        for _ in 0..120 {
+            analyzer.targets[10] = 0.1;
+            analyzer.scale(1.0 / 120.0, 100);
+        }
+        assert!((0.84..0.86).contains(&analyzer.targets[10]));
+    }
+
+    #[test]
+    fn smoothing_and_gravity_are_time_based() {
+        let settings = SpectrumSettings {
+            smoothing_ms: 0,
+            gravity: 125.5,
+            ..Default::default()
+        };
+        let mut slow = Motion::default();
+        let mut fast = Motion::default();
+        slow.advance(1.0, settings, 1.0 / 30.0);
+        fast.advance(1.0, settings, 1.0 / 120.0);
+        slow.advance(0.0, settings, 1.0 / 30.0);
+        for _ in 0..4 {
+            fast.advance(0.0, settings, 1.0 / 120.0);
+        }
+        assert!((slow.height - fast.height).abs() < 1e-6);
+        let early_drop = 1.0 - slow.height;
+        let first_height = slow.height;
+        slow.advance(0.0, settings, 1.0 / 30.0);
+        assert!(first_height - slow.height > early_drop);
+        let mut smooth = Motion::default();
+        let settings = SpectrumSettings {
+            smoothing_ms: 500,
+            gravity: 0.0,
+            ..settings
+        };
+        smooth.advance(1.0, settings, 1.0 / 30.0);
+        assert!((0.1..0.4).contains(&smooth.height));
+        let previous = smooth.height;
+        smooth.advance(0.0, settings, 1.0 / 30.0);
+        assert!((0.9 * previous..previous).contains(&smooth.height));
     }
 
     #[test]
     fn observation_gap_epoch_and_pause_clear_old_window() {
-        for (sequence, epoch, live) in [
-            (N as u64 + 10, 0, true),
-            (N as u64, 1, true),
-            (N as u64, 0, false),
-        ] {
-            let mut analyzer = Analyzer::new(48_000);
-            tone(&mut analyzer, 43, 0.8, 1.0);
+        for (gap, epoch, live) in [(10, 0, true), (0, 1, true), (0, 0, false)] {
+            let mut analyzer = Analyzer::new(48_000, 40);
+            tone(&mut analyzer, 1250.0, 48_000, 0.8);
             analyzer.push(Sample {
                 frame: [0.0; 2],
-                sequence,
+                sequence: analyzer.history.len() as u64 + gap,
                 epoch,
                 live,
             });
-            let (targets, mean_squares) = analyzer.targets(1.0, 0.0).unwrap();
-            assert_eq!(targets, [0.0; BANDS]);
-            assert_eq!(mean_squares, [0.0; 2]);
+            assert_eq!(analyzer.measure().unwrap(), [0.0; 2]);
+            assert!(analyzer.targets.iter().all(|&target| target == 0.0));
         }
     }
 
@@ -394,12 +627,32 @@ mod tests {
         }
         let frame = spectrum.frame();
         assert!(frame.sequence >= 3);
-        assert_eq!(frame.bands.len(), BANDS);
-        assert_eq!(frame.peaks.len(), BANDS);
+        assert_eq!(frame.bands.len(), 40);
+        assert_eq!(frame.peaks.len(), 40);
         assert!(!frame.live);
         assert_eq!(frame.rms, 0.0);
         assert_eq!(frame.vu, 0.0);
         assert!(frame.error.is_none());
+
+        let settings = SpectrumSettings {
+            bands: 64,
+            fps: 120,
+            gravity: 150.5,
+            ..Default::default()
+        };
+        spectrum.configure(settings);
+        assert_eq!(
+            spectrum.settings().period(),
+            Duration::from_nanos(8_333_333)
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while spectrum.frame().bands.len() != 64 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let frame = spectrum.frame();
+        assert_eq!(frame.bands.len(), 64);
+        assert_eq!(frame.peaks.len(), 64);
+        assert_eq!(frame.frequencies.len(), 64);
         spectrum.shutdown().unwrap();
         spectrum.shutdown().unwrap();
     }
@@ -419,15 +672,15 @@ mod tests {
     #[test]
     fn stalled_live_tap_clears_rms_without_switching_to_fake_data() {
         let (mut tap, mut spectrum) = Spectrum::new(48_000).unwrap();
-        for _ in 0..N {
+        for _ in 0..2048 {
             tap.push([0.5, -0.5], 0, true);
         }
         let deadline = Instant::now() + Duration::from_secs(3);
-        while spectrum.frame().sequence < 5 && Instant::now() < deadline {
+        while spectrum.frame().sequence < 10 && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
         }
         let frame = spectrum.frame();
-        assert!(frame.sequence >= 5);
+        assert!(frame.sequence >= 10);
         assert!(frame.live);
         assert_eq!(frame.rms, 0.0);
         assert!(frame.error.is_none());

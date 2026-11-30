@@ -13,6 +13,7 @@ pub use engine::{
     AudioEngine, Diagnostics, OutputInfo, PlayerCommand, PlayerEvent, RepeatMode, SpectrumFrame,
     TrackSource,
 };
+pub use spectrum::SpectrumSettings;
 
 type Result<T> = std::result::Result<T, String>;
 type Frame = [f32; 2];
