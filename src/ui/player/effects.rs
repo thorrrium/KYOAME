@@ -59,6 +59,20 @@ pub(super) struct EffectFrame {
 }
 
 impl EffectFrame {
+    pub(super) fn focus(
+        size: egui::Vec2,
+        time: f32,
+        color: egui::Color32,
+        density: f32,
+        bass: f32,
+    ) -> Self {
+        let mut params = [0.0; UNIFORM_FLOATS];
+        params[..4].copy_from_slice(&[size.x, size.y, 1.0, time]);
+        params[12..16].copy_from_slice(&color.to_normalized_gamma_f32());
+        params[28..32].copy_from_slice(&[-1.0, density, bass, 0.0]);
+        Self { params }
+    }
+
     pub(super) fn set_glitch(&mut self, level: f32) {
         self.params[43] = level;
     }
@@ -185,7 +199,11 @@ fn style_shape(shape: &mut egui::Shape, palette: Palette, glow: f32, glitch: f32
         text.pos.x += (shift * glitch).round();
     }
     if glow > 0.0 {
-        let strength = (glow / 5.0).min(1.45);
+        let strength = if glow <= 5.0 {
+            glow / 5.0
+        } else {
+            1.0 + (glow - 5.0) / 9.0 * 1.9
+        };
         let near = (glow * 0.24).max(0.8);
         let far = (glow * 0.56).max(1.2);
         let mut shapes = Vec::with_capacity(9);

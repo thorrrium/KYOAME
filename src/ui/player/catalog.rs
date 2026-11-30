@@ -68,6 +68,9 @@ pub(super) struct EmbeddedCover {
     pub(super) requested: Option<PathBuf>,
     pub(super) pending: Option<ColorImage>,
     pub(super) texture: Option<TextureHandle>,
+    pub(super) source: Option<ColorImage>,
+    pub(super) appearance: Option<(crate::persist::CoverStyle, usize)>,
+    pub(super) color: Option<egui::Color32>,
 }
 
 enum Dialog {
@@ -273,16 +276,20 @@ impl Player {
     }
 
     pub(super) fn current_cover(&self) -> Option<egui::TextureId> {
+        self.current_cover_handle().map(TextureHandle::id)
+    }
+
+    pub(in crate::ui::player) fn current_cover_handle(&self) -> Option<&TextureHandle> {
         let embedded = &self.layout.embedded_cover;
         if self.state.queue.get(self.state.track) == embedded.requested.as_ref()
             && let Some(texture) = &embedded.texture
         {
-            return Some(texture.id());
+            return Some(texture);
         }
         self.layout
             .cover_texture
             .as_ref()
-            .map(|(_, _, texture)| texture.id())
+            .map(|(_, _, texture)| texture)
     }
 
     pub(super) fn toggle_favorite(&mut self, path: PathBuf) {

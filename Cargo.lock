@@ -1630,6 +1630,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2877,6 +2879,7 @@ dependencies = [
  "dirs",
  "ebur128",
  "eframe",
+ "image",
  "lofty",
  "notify",
  "realfft",

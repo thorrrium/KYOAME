@@ -23,6 +23,8 @@ mod optics_settings;
 mod queue_edit;
 mod track_info;
 mod viz;
+#[cfg(windows)]
+mod widget;
 mod widgets;
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
@@ -63,13 +65,15 @@ pub struct Player {
 
 impl Player {
     pub fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>) -> Self {
-        cc.egui_ctx.set_fonts(theme::fonts());
         theme::apply(&cc.egui_ctx, theme::PALETTES[0]);
         let (state, config_error) = match persist::load() {
             Ok(state) => (state, None),
             Err(error) => (PlayerState::default(), Some(error)),
         };
         let mut player = Self::with_state(state);
+        player.layout.applied_font = player.state.appearance.interface_font;
+        cc.egui_ctx
+            .set_fonts(theme::interface_fonts(player.layout.applied_font));
         player.effects = cc.wgpu_render_state.as_ref().map(effects::Effects::new);
         player.devices = AudioEngine::devices();
         #[cfg(windows)]
@@ -698,6 +702,8 @@ impl eframe::App for Player {
         self.sync_library();
         self.layout.track_info.collect();
         #[cfg(windows)]
+        self.taskbar_widget(ctx);
+        #[cfg(windows)]
         self.media_keys();
         #[cfg(windows)]
         self.update_media();
@@ -711,6 +717,7 @@ impl eframe::App for Player {
         let show_spectrum = visible
             && self.engine.is_some()
             && (self.layout.now
+                || self.layout.focus
                 || self.layout.eq_open
                 || ctx.content_rect().width() >= 1000.0
                 || effects::background_enabled(&self.state, self.layout.now));

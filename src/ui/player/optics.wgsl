@@ -105,8 +105,37 @@ fn spectrum(color: vec3<f32>, pixel: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
     return mix(color, select(tint, data[5].rgb, cell + 1.0 == cells), 0.5);
 }
 
+fn cloud_sample(point: vec2<f32>) -> f32 {
+    let cell = vec2<i32>(floor(point));
+    let f = fract(point);
+    let fade = f * f * (3.0 - 2.0 * f);
+    let seed = bitcast<u32>(cell.x) * 1999u + bitcast<u32>(cell.y) * 6823u;
+    return mix(
+        mix(noise(seed), noise(seed + 1999u), fade.x),
+        mix(noise(seed + 6823u), noise(seed + 8822u), fade.x),
+        fade.y);
+}
+
+fn focus_fog(uv: vec2<f32>) -> vec3<f32> {
+    let time = data[0].w;
+    let bass = data[7].z;
+    let aspect = max(0.7, data[0].x / max(data[0].y, 1.0));
+    let q = uv * vec2(aspect, 1.0);
+    let p = vec2(q.x - time * 0.025, q.y + time * 0.014);
+    let cloud = cloud_sample(p * 2.3) * 0.61
+        + cloud_sample(p * 5.05 + vec2(6.1, 2.6)) * 0.27
+        + cloud_sample(p * 10.7 - vec2(time * 0.013, 1.2)) * 0.12;
+    let vignette = 1.0 - smoothstep(0.23, 0.86, length((uv - 0.5) * vec2(0.88, 1.0)));
+    let drift = smoothstep(0.22, 0.83, cloud + 0.16 * bass);
+    return vec3(0.028, 0.032, 0.056)
+        + data[3].rgb * drift * vignette * data[7].y * (0.27 + 0.19 * bass);
+}
+
 @fragment
 fn background(input: Vertex) -> @location(0) vec4<f32> {
+    if data[7].x < 0.0 {
+        return vec4(focus_fog(input.uv), 1.0);
+    }
     let pixel = input.uv * data[0].xy;
     var color = data[1].rgb;
     if data[7].x > 0.5 {

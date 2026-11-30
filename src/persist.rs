@@ -24,6 +24,80 @@ pub struct PlayerState {
     pub panels: Panels,
     pub library_rain: LibraryRain,
     pub optics: Optics,
+    pub appearance: Appearance,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum FontChoice {
+    #[default]
+    Classic,
+    Dot,
+    Plex,
+    Pixel,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct GlyphStyle {
+    pub font: FontChoice,
+    pub width: u16,
+    pub gap: u8,
+}
+
+impl Default for GlyphStyle {
+    fn default() -> Self {
+        Self {
+            font: FontChoice::Classic,
+            width: 100,
+            gap: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CoverStyle {
+    pub enabled: bool,
+    pub matrix: u8,
+    pub tones: u8,
+    pub resolution: u16,
+    pub use_art_color: bool,
+}
+
+impl Default for CoverStyle {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            matrix: 8,
+            tones: 5,
+            resolution: 320,
+            use_art_color: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub interface_font: FontChoice,
+    pub glyphs: GlyphStyle,
+    pub cover: CoverStyle,
+    pub fog: u8,
+    pub taskbar_widget: bool,
+    pub widget_position: Option<[f32; 2]>,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            interface_font: FontChoice::Classic,
+            glyphs: GlyphStyle::default(),
+            cover: CoverStyle::default(),
+            fog: 65,
+            taskbar_widget: false,
+            widget_position: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
@@ -207,6 +281,7 @@ impl Default for PlayerState {
             panels: Panels::default(),
             library_rain: LibraryRain::default(),
             optics: Optics::default(),
+            appearance: Appearance::default(),
         }
     }
 }
@@ -237,6 +312,13 @@ fn decode(data: &[u8]) -> io::Result<PlayerState> {
     state.eq_gains = state.eq_gains.map(|gain| gain.clamp(-12.0, 12.0));
     state.normalize_preamp = state.normalize_preamp.clamp(-6.0, 6.0);
     state.optics.clamp();
+    let appearance = &mut state.appearance;
+    appearance.cover.matrix = if appearance.cover.matrix == 4 { 4 } else { 8 };
+    appearance.cover.tones = if appearance.cover.tones == 3 { 3 } else { 5 };
+    appearance.cover.resolution = appearance.cover.resolution.clamp(48, 480);
+    appearance.glyphs.width = appearance.glyphs.width.clamp(60, 180);
+    appearance.glyphs.gap = appearance.glyphs.gap.min(65);
+    appearance.fog = appearance.fog.min(100);
     Ok(state)
 }
 

@@ -33,6 +33,7 @@ mod catalog;
 #[derive(PartialEq)]
 struct SettingsSnapshot {
     optics: crate::persist::Optics,
+    appearance: crate::persist::Appearance,
     scale: Option<u8>,
     background: BackgroundSpectrum,
     rain: LibraryRain,
@@ -45,6 +46,9 @@ pub(super) struct Layout {
     pub(super) track_info: TrackInfo,
     clock: Clock,
     pub(super) now: bool,
+    pub(super) focus: bool,
+    pub(super) applied_font: crate::persist::FontChoice,
+    scene_color: Option<egui::Color32>,
     pub(super) eq_open: bool,
     side: bool,
     queue: bool,
@@ -89,6 +93,11 @@ impl Player {
         }
 
         self.shortcuts(&ctx);
+        if self.layout.applied_font != self.state.appearance.interface_font {
+            self.layout.applied_font = self.state.appearance.interface_font;
+            ctx.set_fonts(theme::interface_fonts(self.layout.applied_font));
+            ctx.request_repaint();
+        }
         let previous_settings = self.settings_snapshot();
         let p = PALETTES
             .get(self.state.palette)
@@ -99,6 +108,10 @@ impl Player {
         self.prepare_cover(&ctx, p);
 
         let screen = ui.max_rect();
+        if self.layout.focus {
+            self.focus_page(ui, p, screen);
+            return;
+        }
         let optics = self.effects.as_ref().map(|effects| {
             let data = EffectFrame::new(
                 &self.state,
@@ -354,6 +367,8 @@ impl Player {
                     self.layout.search.clear();
                 } else if self.layout.settings {
                     self.layout.settings = false;
+                } else if self.layout.focus {
+                    self.layout.focus = false;
                 } else if self.layout.eq_open {
                     self.layout.eq_open = false;
                 } else if self.layout.side || self.layout.queue {
@@ -407,6 +422,7 @@ impl Player {
                 Key::ArrowDown => self.set_volume(self.state.volume - 0.05),
                 _ if repeat => {}
                 Key::N => self.layout.now = !self.layout.now,
+                Key::F11 => self.toggle_focus(),
                 Key::Space => {
                     ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Space));
                     self.set_playing(!self.playing);
@@ -459,6 +475,7 @@ impl Player {
     fn settings_snapshot(&self) -> SettingsSnapshot {
         SettingsSnapshot {
             optics: self.state.optics,
+            appearance: self.state.appearance,
             scale: self.state.scale,
             background: self.state.background_spectrum,
             rain: self.state.library_rain,
@@ -588,7 +605,10 @@ impl Player {
                         response.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::Role::Button, true, palette.name)
                         });
-                        ui.painter().rect_filled(rect.shrink(1.0), 0, palette.acc);
+                        let swatch = rect.shrink(1.0);
+                        let (background, accent) = swatch.split_left_right_at_x(swatch.center().x);
+                        ui.painter().rect_filled(background, 0, palette.bg);
+                        ui.painter().rect_filled(accent, 0, palette.acc);
                         if self.state.palette == index || response.hovered() {
                             border(ui.painter(), rect.expand(1.0), p.hi);
                         }
@@ -708,28 +728,55 @@ impl Player {
         self.layout.side = false;
     }
 
-    fn prepare_cover(&mut self, ctx: &egui::Context, p: Palette) {
-        let Some(track) = self
+    pub(super) fn prepare_cover(&mut self, ctx: &egui::Context, p: Palette) {
+        let Some(path) = self
             .state
             .queue
             .get(self.state.track)
-            .and_then(|path| self.catalog.track(path))
+            .filter(|path| self.catalog.track(path).is_some())
+            .cloned()
         else {
             self.layout.cover_texture = None;
             self.layout.embedded_cover = catalog::EmbeddedCover::default();
             return;
         };
-        if track.embedded && self.layout.embedded_cover.requested.as_ref() != Some(&track.path) {
-            let path = track.path.clone();
-            self.layout.embedded_cover = catalog::EmbeddedCover {
-                requested: Some(path.clone()),
-                ..Default::default()
-            };
-            self.library_command(LibraryCommand::Cover(path));
+        if self.layout.embedded_cover.requested.as_ref() != Some(&path) {
+            self.layout.embedded_cover = catalog::EmbeddedCover::default();
+            if self
+                .catalog
+                .track(&path)
+                .is_some_and(|track| track.embedded)
+                && self.library_command(LibraryCommand::Cover(path.clone()))
+            {
+                self.layout.embedded_cover.requested = Some(path);
+            }
         }
         if let Some(image) = self.layout.embedded_cover.pending.take() {
-            self.layout.embedded_cover.texture =
-                Some(ctx.load_texture("embedded-cover", image, egui::TextureOptions::LINEAR));
+            let cover = &mut self.layout.embedded_cover;
+            cover.color = covers::artwork_color(&image);
+            cover.source = Some(image);
+            cover.appearance = None;
+        }
+        let cover = &mut self.layout.embedded_cover;
+        let style = self.state.appearance.cover;
+        let key = (style, self.state.palette);
+        if cover.appearance != Some(key)
+            && let Some(source) = &cover.source
+        {
+            let (image, filter) = if style.enabled {
+                (
+                    covers::dither(source, style, p, cover.color),
+                    egui::TextureOptions::NEAREST,
+                )
+            } else {
+                (source.clone(), egui::TextureOptions::LINEAR)
+            };
+            if let Some(texture) = &mut cover.texture {
+                texture.set(image, filter);
+            } else {
+                cover.texture = Some(ctx.load_texture("embedded-cover", image, filter));
+            }
+            cover.appearance = Some(key);
         }
         let Some(track) = self
             .state
@@ -772,6 +819,137 @@ impl Player {
             });
     }
 
+    fn toggle_focus(&mut self) {
+        self.layout.focus = !self.layout.focus;
+        if self.layout.focus {
+            self.layout.settings = false;
+            self.layout.eq_open = false;
+            self.layout.side = false;
+            self.layout.queue = false;
+        }
+    }
+
+    fn focus_page(&mut self, ui: &mut Ui, mut p: Palette, screen: Rect) {
+        let ctx = ui.ctx().clone();
+        let target = self.layout.embedded_cover.color.unwrap_or(p.acc);
+        let seconds = ctx.input(|input| input.stable_dt).min(0.1);
+        let color = self
+            .layout
+            .scene_color
+            .unwrap_or(target)
+            .lerp_to_gamma(target, 1.0 - (-2.8 * seconds).exp());
+        self.layout.scene_color = Some(color);
+        let bass = if self.spectrum.live {
+            self.spectrum
+                .bands
+                .iter()
+                .take(5)
+                .copied()
+                .fold(0.0, f32::max)
+        } else {
+            0.0
+        };
+        p.bg = egui::Color32::from_rgb(9, 11, 19);
+        p.pan = egui::Color32::from_rgb(19, 22, 34);
+        p.line = color.lerp_to_gamma(p.pan, 0.62);
+        p.acc = color.lerp_to_gamma(egui::Color32::WHITE, 0.54);
+        p.fg = p.acc.lerp_to_gamma(egui::Color32::WHITE, 0.55);
+        p.hi = egui::Color32::from_rgb(246, 245, 255);
+        p.dim = p.fg.gamma_multiply(0.78);
+        if let Some(effects) = &self.effects {
+            let data = EffectFrame::focus(
+                screen.size(),
+                self.animation_start.elapsed().as_secs_f32(),
+                color,
+                f32::from(self.state.appearance.fog) / 100.0,
+                bass,
+            );
+            effects.background(&ctx, screen, &data);
+        } else {
+            ui.painter().rect_filled(screen, 0, p.bg);
+        }
+        ui.horizontal(|ui| {
+            if button(ui, p, "ВЫЙТИ · ESC", false).clicked() {
+                self.layout.focus = false;
+            }
+            if button(ui, p, "НАСТРОЙКИ", self.layout.settings).clicked() {
+                self.layout.settings = !self.layout.settings;
+            }
+        });
+        let path = self.state.queue.get(self.state.track);
+        let title = path.map_or_else(
+            || "Ничего не играет".into(),
+            |path| self.display_title(path).into_owned(),
+        );
+        let metadata = path.and_then(|path| self.catalog.track(path));
+        let artist = metadata.and_then(|track| track.artist.clone());
+        let glyph = metadata
+            .map_or(p.glyph, |track| track.glyph.as_str())
+            .to_owned();
+        let texture = self.current_cover();
+        let wide = ui.available_width() >= 720.0;
+        let art_side = if wide {
+            (ui.available_width() * 0.36)
+                .min(ui.available_height() * 0.72)
+                .clamp(120.0, 520.0)
+        } else {
+            (ui.available_width() * 0.61)
+                .min(ui.available_height() * 0.46)
+                .clamp(88.0, 340.0)
+        };
+        let open_space = if wide { art_side } else { art_side + 136.0 };
+        ui.add_space(((ui.available_height() - open_space) * 0.41).max(12.0));
+        let controls = |self_: &mut Self, ui: &mut Ui| {
+            ui.label(
+                RichText::new(&title)
+                    .font(label_font(if wide { 43.0 } else { 27.0 }))
+                    .color(p.hi),
+            );
+            if let Some(artist) = &artist {
+                label(ui, p, artist, 14.0);
+            }
+            ui.add_space(14.0);
+            self_.seek_control(ui, p, ui.available_width().clamp(96.0, 280.0), 18.0);
+            label(
+                ui,
+                p,
+                format!(
+                    "{} / {}",
+                    time_label(self_.state.position),
+                    time_label(self_.total)
+                ),
+                11.0,
+            );
+            ui.horizontal(|ui| {
+                self_.transport(ui, p, true);
+            });
+        };
+        egui::ScrollArea::vertical()
+            .id_salt("focus-content")
+            .show(ui, |ui| {
+                if wide {
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space((ui.available_width() * 0.10).min(100.0));
+                        cover(ui, p, art_side, Some(&glyph), texture, Sense::hover());
+                        ui.add_space(24.0);
+                        ui.vertical(|ui| controls(self, ui));
+                    });
+                } else {
+                    ui.vertical_centered(|ui| {
+                        cover(ui, p, art_side, Some(&glyph), texture, Sense::hover());
+                        ui.add_space(12.0);
+                        controls(self, ui);
+                    });
+                }
+            });
+        if self.layout.settings {
+            self.settings(&ctx, p, screen, 1.0);
+        }
+        super::effects::style_text(&ctx, ui.layer_id(), p, self.state.optics.glow, 0.0);
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+
     fn now_page(&mut self, ui: &mut Ui, p: Palette) {
         egui::ScrollArea::vertical()
             .id_salt("now-scroll")
@@ -780,9 +958,15 @@ impl Player {
                 ..Default::default()
             })
             .show(ui, |ui| {
-                if labeled_icon(ui, p, Icon::Back, "БИБЛИОТЕКА · ESC", false).clicked() {
-                    self.layout.now = false;
-                }
+                ui.horizontal(|ui| {
+                    if labeled_icon(ui, p, Icon::Back, "БИБЛИОТЕКА · ESC", false).clicked()
+                    {
+                        self.layout.now = false;
+                    }
+                    if button(ui, p, "ФОКУС · F11", false).clicked() {
+                        self.toggle_focus();
+                    }
+                });
                 ui.add_space(12.0);
                 panel(p, 16, 16).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -889,6 +1073,7 @@ impl Player {
                         self.state.spectrum_mode,
                         (self.animation_start.elapsed().as_millis() / 90) as usize,
                         self.state.panels.spectrum_height,
+                        self.state.appearance.glyphs,
                     );
                     let (handle, response) = ui.allocate_exact_size(
                         vec2(ui.available_width(), 18.0),
@@ -1246,7 +1431,25 @@ impl Player {
                         self.state.background_spectrum = BackgroundSpectrum::default();
                         self.state.library_rain = LibraryRain::default();
                         self.state.panels = crate::persist::Panels::default();
+                        self.state.appearance.interface_font =
+                            crate::persist::FontChoice::default();
+                        self.state.appearance.taskbar_widget = false;
                         self.dirty = true;
+                    }
+                    self.dirty |= super::optics_settings::font_choice(
+                        ui,
+                        "interface-font",
+                        "Шрифт интерфейса",
+                        &mut self.state.appearance.interface_font,
+                    );
+                    #[cfg(windows)]
+                    {
+                        self.dirty |= ui
+                            .checkbox(
+                                &mut self.state.appearance.taskbar_widget,
+                                "Виджет у панели задач",
+                            )
+                            .changed();
                     }
                     label(ui, p, "Масштаб интерфейса", 12.0);
                     ui.horizontal(|ui| {

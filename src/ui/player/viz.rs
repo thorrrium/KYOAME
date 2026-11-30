@@ -1,9 +1,11 @@
-use eframe::egui::{Align2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
+use std::sync::Arc;
+
+use eframe::egui::{self, Align2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 use pslsvt_snd::audio::SpectrumFrame;
 
 use crate::{
-    persist::SpectrumMode,
-    ui::theme::{Palette, label_font, pixel_font},
+    persist::{GlyphStyle, SpectrumMode},
+    ui::theme::{Palette, glyph_font, label_font, pixel_font},
 };
 
 use super::widgets::border;
@@ -96,6 +98,7 @@ pub(super) fn spectrum(
     mode: SpectrumMode,
     tick: usize,
     height: f32,
+    glyphs: GlyphStyle,
 ) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let painter = ui.painter().with_clip_rect(rect);
@@ -107,6 +110,38 @@ pub(super) fn spectrum(
     let height = baseline - inner.top();
     let cell_height = 18.0;
     let rows = (height / cell_height).floor() as usize;
+    let glyphs_for_cell = (mode == SpectrumMode::Glyphs).then(|| {
+        let font = glyph_font(step.floor().clamp(8.0, 16.0), glyphs.font);
+        GLYPHS
+            .iter()
+            .map(|ch| {
+                let mut galley = painter.layout_no_wrap(
+                    ch.to_string(),
+                    font.clone(),
+                    egui::Color32::PLACEHOLDER,
+                );
+                let width = f32::from(glyphs.width) / 100.0;
+                if width != 1.0 {
+                    let galley = Arc::make_mut(&mut galley);
+                    galley.rect.min.x *= width;
+                    galley.rect.max.x *= width;
+                    galley.mesh_bounds.min.x *= width;
+                    galley.mesh_bounds.max.x *= width;
+                    for placed in &mut galley.rows {
+                        placed.pos.x *= width;
+                        let row = Arc::make_mut(&mut placed.row);
+                        row.size.x *= width;
+                        row.visuals.mesh_bounds.min.x *= width;
+                        row.visuals.mesh_bounds.max.x *= width;
+                        for vertex in &mut row.visuals.mesh.vertices {
+                            vertex.pos.x *= width;
+                        }
+                    }
+                }
+                galley
+            })
+            .collect::<Vec<_>>()
+    });
     for (index, (&level, &peak)) in frame.bands.iter().zip(&frame.peaks).enumerate() {
         let x = (inner.left() + (index as f32 + 0.5) * step).round();
         let width = (step - 4.0).floor().max(1.0);
@@ -138,15 +173,25 @@ pub(super) fn spectrum(
             let top = baseline - (cell + 1) as f32 * cell_height;
             let color = band_color(p, fraction);
             let coverage = (filled - cell as f32).min(1.0);
-            if mode == SpectrumMode::Glyphs {
-                let glyph = GLYPHS[(index * 7 + cell * 3 + tick) % GLYPHS.len()];
-                painter.text(
-                    pos2(x, top + cell_height / 2.0),
-                    Align2::CENTER_CENTER,
-                    glyph,
-                    label_font(step.floor().clamp(8.0, 16.0)),
-                    color.gamma_multiply(coverage),
-                );
+            if let Some(galleys) = &glyphs_for_cell {
+                let galley = &galleys[(index * 7 + cell * 3 + tick) % GLYPHS.len()];
+                let start = pos2(x, top + cell_height / 2.0) - galley.size() / 2.0;
+                let clip = if glyphs.gap == 0 && glyphs.width == 100 {
+                    inner
+                } else {
+                    let half = step * (1.0 - f32::from(glyphs.gap) / 100.0) / 2.0;
+                    inner.intersect(Rect::from_min_max(
+                        pos2(x - half, inner.top()),
+                        pos2(x + half, inner.bottom()),
+                    ))
+                };
+                painter
+                    .with_clip_rect(clip)
+                    .galley_with_override_text_color(
+                        start,
+                        Arc::clone(galley),
+                        color.gamma_multiply(coverage),
+                    );
             } else {
                 let full_height = cell_height - 4.0;
                 let partial_height = full_height * coverage;
