@@ -1238,17 +1238,11 @@ impl Player {
         let left = rect.left();
         let top = rect.top() + 4.0;
         if galley.size().x > width && width >= 64.0 {
-            let period = (title.chars().count() as f32 * 0.45).max(10.0);
-            let distance = galley.size().x + 28.0;
             let elapsed = self
                 .layout
                 .title_since
                 .map_or(0.0, |time| time.elapsed().as_secs_f32());
-            let offset = ((elapsed % period) / period * distance).floor();
-            painter.galley(pos2(left - offset, top), galley.clone(), p.hi);
-            painter.galley(pos2(left + distance - offset, top), galley, p.hi);
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(40));
+            widgets::paint_marquee(&painter, pos2(left, top), galley, p.hi, elapsed);
         } else {
             painter.galley(pos2(left, top), galley, p.hi);
         }

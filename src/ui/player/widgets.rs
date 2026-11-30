@@ -1,3 +1,5 @@
+use std::{sync::Arc, time::Duration};
+
 use eframe::egui::{
     self, Align2, Color32, FontId, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke,
     StrokeKind, Ui, pos2, vec2,
@@ -250,6 +252,41 @@ pub(super) fn trim(painter: &Painter, rect: Rect, text: &str, font: FontId, colo
     let galley = painter.layout_job(job);
     let origin = pos2(rect.left(), rect.center().y - galley.size().y * 0.5);
     painter.with_clip_rect(rect).galley(origin, galley, color);
+}
+
+pub(super) fn marquee(ui: &Ui, rect: Rect, text: &str, font: FontId, color: Color32, elapsed: f32) {
+    if rect.width() <= 0.0 || !ui.is_rect_visible(rect) {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(rect);
+    let galley = painter.layout_job(egui::text::LayoutJob::simple_singleline(
+        text.into(),
+        font,
+        color,
+    ));
+    let origin = pos2(rect.left(), rect.center().y - galley.size().y * 0.5);
+    if galley.size().x <= rect.width() {
+        painter.galley(origin, galley, color);
+        return;
+    }
+    paint_marquee(&painter, origin, galley, color, elapsed);
+}
+
+pub(super) fn paint_marquee(
+    painter: &Painter,
+    origin: Pos2,
+    galley: Arc<egui::Galley>,
+    color: Color32,
+    elapsed: f32,
+) {
+    let period = (galley.job.text.chars().count() as f32 * 0.45).max(10.0);
+    let distance = galley.size().x + 28.0;
+    let offset = (elapsed % period / period * distance).floor();
+    painter.galley(origin - vec2(offset, 0.0), galley.clone(), color);
+    painter.galley(origin + vec2(distance - offset, 0.0), galley, color);
+    painter
+        .ctx()
+        .request_repaint_after(Duration::from_millis(40));
 }
 
 pub(super) fn border(painter: &Painter, rect: Rect, color: Color32) {

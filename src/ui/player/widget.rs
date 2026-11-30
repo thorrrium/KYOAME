@@ -1,4 +1,5 @@
 use eframe::egui::{self, Align, Id, Sense, ViewportBuilder, ViewportCommand, ViewportId, vec2};
+use std::time::Instant;
 
 use super::{
     Player,
@@ -149,7 +150,18 @@ impl WidgetView {
                     widgets::cover(ui, p, 36.0, Some(p.glyph), art, Sense::hover());
                     let (text, response) =
                         ui.allocate_exact_size(vec2(151.0, 35.0), Sense::click_and_drag());
-                    widgets::trim(ui.painter(), text, &self.title, label_font(12.0), p.hi);
+                    let elapsed = ctx.data_mut(|data| {
+                        let (title, since) = data.get_temp_mut_or_insert_with(
+                            Id::unique("taskbar-widget-title"),
+                            || (self.title.clone(), Instant::now()),
+                        );
+                        if *title != self.title {
+                            title.clone_from(&self.title);
+                            *since = Instant::now();
+                        }
+                        since.elapsed().as_secs_f32()
+                    });
+                    widgets::marquee(ui, text, &self.title, label_font(12.0), p.hi, elapsed);
                     if response.drag_started() {
                         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     } else if response.clicked() {

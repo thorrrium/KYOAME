@@ -1062,6 +1062,7 @@ impl Player {
         }
         let mut edit = None;
         let mut play = None;
+        let elapsed = self.animation_start.elapsed().as_secs_f32();
         let stacked = ui.available_width() < 245.0;
         let height = (ui.available_height() - if stacked { 79.0 } else { 48.0 }).max(0.0);
         ui.scope(|ui| {
@@ -1095,13 +1096,23 @@ impl Player {
                         } else {
                             p.fg
                         };
-                        trim(
-                            ui.painter(),
-                            text_rect,
-                            &format!("{} · {title}", row + 1),
-                            label_font(11.0),
+                        let font = label_font(11.0);
+                        let number = ui.painter().layout_no_wrap(
+                            format!("{} · ", row + 1),
+                            font.clone(),
                             color,
                         );
+                        let (number_rect, title_rect) = text_rect.split_left_right_at_x(
+                            (text_rect.left() + number.size().x).min(text_rect.right()),
+                        );
+                        let origin = pos2(
+                            number_rect.left(),
+                            number_rect.center().y - number.size().y * 0.5,
+                        );
+                        ui.painter()
+                            .with_clip_rect(number_rect)
+                            .galley(origin, number, color);
+                        widgets::marquee(ui, title_rect, &title, font, color, elapsed);
                         ui.painter().hline(
                             rect.x_range(),
                             rect.bottom(),
