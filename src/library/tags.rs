@@ -15,7 +15,7 @@ pub fn supported(path: &Path) -> bool {
         .is_some_and(|ext| {
             matches!(
                 ext.to_ascii_lowercase().as_str(),
-                "mp3" | "wav" | "ogg" | "oga" | "flac" | "m4a" | "aac" | "alac" | "mp4"
+                "mp3" | "wav" | "ogg" | "oga" | "opus" | "flac" | "m4a" | "aac" | "alac" | "mp4"
             )
         })
 }

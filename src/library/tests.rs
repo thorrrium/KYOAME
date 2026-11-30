@@ -71,6 +71,35 @@ fn wait_index(library: &Library, ready: impl Fn(&super::Snapshot) -> bool) -> su
 }
 
 #[test]
+fn opus_is_indexed_analyzed_and_seekable() {
+    let fixture = Fixture::new("opus");
+    let folder = fixture.path("music");
+    fs::create_dir(&folder).unwrap();
+    let input = folder.join("tone.OPUS");
+    // A 3.25 s mono sine wave encoded with FFmpeg's libopus encoder.
+    fs::write(&input, include_bytes!("../../tests/fixtures/tone.opus")).unwrap();
+
+    let library = Library::open(fixture.path("library.db"), vec![]).unwrap();
+    assert!(library.send(Command::AddFolder(folder)));
+    let index = wait_index(&library, |index| index.track(&input).is_some());
+    let track = index.track(&input).unwrap();
+    assert_eq!(track.title, "Opus test tone");
+    assert_eq!(track.artist.as_deref(), Some("PSLSVT test"));
+    assert!((track.duration.unwrap() - 3.25).abs() < 0.02);
+
+    let (lufs, peak) = loudness::measure(&input, || false).unwrap();
+    assert!(lufs.is_some());
+    assert!((0.05..0.3).contains(&peak));
+
+    let render = |name, start| {
+        pslsvt_snd::audio::AudioEngine::render_file(&input, &fixture.path(name), 48_000, start)
+            .unwrap()
+    };
+    assert_eq!(render("full.wav", 0.0), 156_000);
+    assert_eq!(render("seek.wav", 1.125), 102_000);
+}
+
+#[test]
 fn folders_restore_from_index_and_track_add_remove_changes() {
     let fixture = Fixture::new("index");
     let folder = fixture.path("Музыка");

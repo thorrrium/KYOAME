@@ -66,7 +66,7 @@ impl Source {
             .map(|t| t.as_secs_f64())
             .or_else(|| track.num_frames.map(|n| n as f64 / rate as f64))
             .unwrap_or(0.0);
-        let decoder = symphonia::default::get_codecs()
+        let decoder = crate::audio_codecs()
             .make_audio_decoder(params, &AudioDecoderOptions::default().gapless(true))
             .map_err(|e| e.to_string())?;
         let track_id = track.id;

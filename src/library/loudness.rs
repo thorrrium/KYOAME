@@ -35,7 +35,7 @@ pub(super) fn measure(path: &Path, cancelled: impl Fn() -> bool) -> Result<(Opti
         .as_ref()
         .and_then(|p| p.audio())
         .ok_or("нет параметров аудио")?;
-    let mut decoder = symphonia::default::get_codecs()
+    let mut decoder = pslsvt_snd::audio_codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default().gapless(true))?;
     let mut meter = None;
     let mut sample_rate = 0;
