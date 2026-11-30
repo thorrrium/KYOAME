@@ -95,8 +95,9 @@ pub(super) fn spectrum(
     frame: &SpectrumFrame,
     mode: SpectrumMode,
     tick: usize,
+    height: f32,
 ) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 240.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 0, p.bg);
     border(&painter, rect, p.line);

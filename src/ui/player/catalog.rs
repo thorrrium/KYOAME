@@ -154,12 +154,11 @@ impl CatalogUi {
         self.dialog.is_some()
     }
 
-    pub(super) fn selected_path(&self) -> Option<PathBuf> {
+    pub(super) fn selected_index(&self) -> Option<usize> {
         self.anchor
             .filter(|at| self.chosen.contains(at))
             .or_else(|| self.chosen.first().copied())
-            .and_then(|index| self.rows.get(index))
-            .cloned()
+            .filter(|&index| index < self.rows.len())
     }
 
     fn select(&mut self, index: usize, modifiers: egui::Modifiers) {
@@ -179,6 +178,27 @@ impl CatalogUi {
             self.anchor = Some(index);
         }
     }
+}
+
+fn playback_rows(
+    rows: &[PathBuf],
+    selected: usize,
+    missing: impl Fn(&Path) -> bool,
+) -> Option<(Vec<PathBuf>, usize)> {
+    if missing(rows.get(selected)?) {
+        return None;
+    }
+    let mut queue = Vec::with_capacity(rows.len());
+    let mut track = 0;
+    for (index, path) in rows.iter().enumerate() {
+        if index == selected {
+            track = queue.len();
+        }
+        if !missing(path) {
+            queue.push(path.clone());
+        }
+    }
+    Some((queue, track))
 }
 
 fn artist(track: &Track) -> &str {
@@ -605,7 +625,7 @@ impl Player {
                 .inner
                 .clicked()
             {
-                self.name_playlist(self.state.queue.clone());
+                self.name_playlist(self.queue_paths());
             }
             if button(ui, p, "ИМПОРТ / ЭКСПОРТ", false).clicked() {
                 self.import_hint();
@@ -944,7 +964,7 @@ impl Player {
             self.layout.catalog.dialog = Some(Dialog::Info(path.clone()));
         }
         if response.double_clicked() {
-            self.play_library_path(path.clone());
+            self.play_catalog_row(index);
         } else if response.clicked() {
             self.layout
                 .catalog
@@ -952,10 +972,20 @@ impl Player {
         } else if response.secondary_clicked() && !selected {
             self.layout.catalog.select(index, egui::Modifiers::NONE);
         }
-        response.context_menu(|ui| self.track_menu(ui, &path));
+        response.context_menu(|ui| self.track_menu(ui, index, &path));
     }
 
-    fn track_menu(&mut self, ui: &mut Ui, path: &Path) {
+    pub(super) fn play_catalog_row(&mut self, index: usize) {
+        let Some((queue, track)) = playback_rows(&self.layout.catalog.rows, index, |path| {
+            self.catalog.track(path).is_some_and(|track| track.missing)
+        }) else {
+            self.notify("ПЛЕЕР · ФАЙЛ ПРОПАЛ".into());
+            return;
+        };
+        self.play_catalog_queue(queue, track);
+    }
+
+    fn track_menu(&mut self, ui: &mut Ui, index: usize, path: &Path) {
         let paths: Vec<_> = self
             .layout
             .catalog
@@ -964,7 +994,7 @@ impl Player {
             .filter_map(|&index| self.layout.catalog.rows.get(index).cloned())
             .collect();
         if ui.button("Играть").clicked() {
-            self.play_library_path(path.to_owned());
+            self.play_catalog_row(index);
             ui.close();
         }
         if ui.button("Играть следующим").clicked() {
@@ -1025,7 +1055,8 @@ impl Player {
         }
         let mut edit = None;
         let mut play = None;
-        let height = (ui.available_height() - 48.0).max(0.0);
+        let stacked = ui.available_width() < 245.0;
+        let height = (ui.available_height() - if stacked { 79.0 } else { 48.0 }).max(0.0);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             egui::ScrollArea::vertical()
@@ -1033,7 +1064,8 @@ impl Player {
                 .max_height(height)
                 .auto_shrink([false, false])
                 .show_rows(ui, ROW, count, |ui, rows| {
-                    for index in rows {
+                    for row in rows {
+                        let index = self.shuffle_order.get(row).copied().unwrap_or(row);
                         let path = &self.state.queue[index];
                         let (rect, _) =
                             ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
@@ -1059,7 +1091,7 @@ impl Player {
                         trim(
                             ui.painter(),
                             text_rect,
-                            &format!("{} · {title}", index + 1),
+                            &format!("{} · {title}", row + 1),
                             label_font(11.0),
                             color,
                         );
@@ -1104,14 +1136,19 @@ impl Player {
         horizontal_line(ui, ui.cursor().top() + 2.0, p);
         ui.add_space(7.0);
         ui.add_enabled_ui(!self.state.queue.is_empty(), |ui| {
-            ui.horizontal(|ui| {
+            let buttons = |ui: &mut Ui| {
                 if button(ui, p, "ОЧИСТИТЬ", false).clicked() {
                     self.edit_queue(Edit::Clear);
                 }
                 if button(ui, p, "В ПЛЕЙЛИСТ", false).clicked() {
-                    self.name_playlist(self.state.queue.clone());
+                    self.name_playlist(self.queue_paths());
                 }
-            });
+            };
+            if stacked {
+                ui.vertical(buttons);
+            } else {
+                ui.horizontal(buttons);
+            }
         });
     }
 
@@ -1270,6 +1307,17 @@ fn reveal(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playback_queue_preserves_order_and_selected_occurrence() {
+        let rows = ["a.wav", "missing.wav", "b.wav", "a.wav"].map(PathBuf::from);
+        let missing = |path: &Path| path == Path::new("missing.wav");
+        assert_eq!(
+            playback_rows(&rows, 3, missing),
+            Some((vec![rows[0].clone(), rows[2].clone(), rows[3].clone()], 2))
+        );
+        assert_eq!(playback_rows(&rows, 1, missing), None);
+    }
 
     #[test]
     fn catalog_selection_combines_control_and_shift() {

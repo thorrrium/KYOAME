@@ -44,7 +44,7 @@ impl Effects {
     }
 
     pub(super) fn overlay(&self, ctx: &egui::Context, rect: egui::Rect, data: &EffectFrame) {
-        if data.params[38..43].iter().all(|&value| value == 0.0) {
+        if data.params[38..44].iter().all(|&value| value == 0.0) {
             return;
         }
         let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("optics-overlay"));
@@ -59,6 +59,10 @@ pub(super) struct EffectFrame {
 }
 
 impl EffectFrame {
+    pub(super) fn set_glitch(&mut self, level: f32) {
+        self.params[43] = level;
+    }
+
     pub(super) fn new(
         state: &PlayerState,
         palette: Palette,
@@ -130,6 +134,77 @@ impl EffectFrame {
         let count = bands.len().min(64);
         params[44..44 + count].copy_from_slice(&bands[..count]);
         Self { params }
+    }
+}
+
+pub(super) fn style_text(
+    ctx: &egui::Context,
+    root: egui::LayerId,
+    palette: Palette,
+    glow: f32,
+    glitch: f32,
+) {
+    if glow == 0.0 && glitch == 0.0 {
+        return;
+    }
+    let mut layers = ctx.memory(|memory| memory.areas().visible_layer_ids());
+    layers.insert(root);
+    let tick = ctx.input(|input| (input.time * 48.0) as i32);
+    ctx.graphics_mut(|graphics| {
+        for layer in layers {
+            if let Some(list) = graphics.get_mut(layer) {
+                for index in 0..list.next_idx().0 {
+                    list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
+                        style_shape(&mut clipped.shape, palette, glow, glitch, tick);
+                    });
+                }
+            }
+        }
+    });
+}
+
+fn style_shape(shape: &mut egui::Shape, palette: Palette, glow: f32, glitch: f32, tick: i32) {
+    let text = match shape {
+        egui::Shape::Text(text) => text,
+        egui::Shape::Vec(shapes) => {
+            for shape in shapes {
+                style_shape(shape, palette, glow, glitch, tick);
+            }
+            return;
+        }
+        _ => return,
+    };
+    if glitch > 0.0 {
+        let band = (text.pos.y / 13.0) as i32;
+        let phase = (band + tick).rem_euclid(5);
+        let shift = match phase {
+            0 => -7.0,
+            2 => 5.0,
+            _ => 0.0,
+        };
+        text.pos.x += (shift * glitch).round();
+    }
+    if glow > 0.0 {
+        let strength = (glow / 5.0).min(1.45);
+        let near = (glow * 0.24).max(0.8);
+        let far = (glow * 0.56).max(1.2);
+        let mut shapes = Vec::with_capacity(9);
+        for (radius, opacity, diagonal) in [(far, 0.055, true), (near, 0.13, false)] {
+            let directions = if diagonal {
+                [(1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0)]
+            } else {
+                [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
+            };
+            for (x, y) in directions {
+                let mut halo = text.clone();
+                halo.pos += egui::vec2(x, y) * radius;
+                halo.underline = egui::Stroke::NONE;
+                halo.override_text_color = Some(palette.acc.gamma_multiply(opacity * strength));
+                shapes.push(egui::Shape::Text(halo));
+            }
+        }
+        shapes.push(egui::Shape::Text(text.clone()));
+        *shape = egui::Shape::Vec(shapes);
     }
 }
 

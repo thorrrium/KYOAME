@@ -20,8 +20,32 @@ pub struct PlayerState {
     pub normalize_volume: bool,
     pub normalize_preamp: f32,
     pub repeat: RepeatMode,
+    pub shuffle: bool,
+    pub panels: Panels,
     pub library_rain: LibraryRain,
     pub optics: Optics,
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Panels {
+    pub menu_width: f32,
+    pub queue_width: f32,
+    pub menu_collapsed: bool,
+    pub queue_collapsed: bool,
+    pub spectrum_height: f32,
+}
+
+impl Default for Panels {
+    fn default() -> Self {
+        Self {
+            menu_width: 216.0,
+            queue_width: 296.0,
+            menu_collapsed: false,
+            queue_collapsed: false,
+            spectrum_height: 300.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
@@ -41,9 +65,11 @@ pub enum RainSet {
     Latin,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Optics {
+    pub glow: f32,
+    pub glitch: bool,
     pub grid: bool,
     pub rain: bool,
     pub rain_set: RainSet,
@@ -69,6 +95,8 @@ impl Default for Optics {
     fn default() -> Self {
         let spectrum = pslsvt_snd::audio::SpectrumSettings::default();
         Self {
+            glow: 5.0,
+            glitch: true,
             grid: true,
             rain: true,
             rain_set: RainSet::Mixed,
@@ -105,6 +133,7 @@ impl Optics {
     }
 
     fn clamp(&mut self) {
+        self.glow = self.glow.clamp(0.0, 14.0);
         self.rain_speed = self.rain_speed.clamp(1, 20);
         self.rain_density = self.rain_density.clamp(10, 100);
         self.rain_brightness = self.rain_brightness.clamp(20, 100);
@@ -174,6 +203,8 @@ impl Default for PlayerState {
             normalize_volume: false,
             normalize_preamp: 0.0,
             repeat: RepeatMode::Off,
+            shuffle: false,
+            panels: Panels::default(),
             library_rain: LibraryRain::default(),
             optics: Optics::default(),
         }
@@ -192,8 +223,15 @@ pub fn load() -> io::Result<PlayerState> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(PlayerState::default()),
         Err(error) => return Err(error),
     };
-    let mut state: PlayerState = serde_json::from_slice(&data)?;
+    decode(&data)
+}
+
+fn decode(data: &[u8]) -> io::Result<PlayerState> {
+    let mut state: PlayerState = serde_json::from_slice(data)?;
     state.track = state.track.min(state.queue.len().saturating_sub(1));
+    state.panels.menu_width = state.panels.menu_width.clamp(150.0, 560.0);
+    state.panels.queue_width = state.panels.queue_width.clamp(170.0, 640.0);
+    state.panels.spectrum_height = state.panels.spectrum_height.clamp(150.0, 1000.0);
     state.position = state.position.max(0.0);
     state.volume = state.volume.clamp(0.0, 1.0);
     state.eq_gains = state.eq_gains.map(|gain| gain.clamp(-12.0, 12.0));
@@ -212,4 +250,35 @@ pub fn save(state: &PlayerState) -> io::Result<()> {
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&temporary, data)?;
     fs::rename(temporary, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_config_keeps_user_settings_and_defaults_new_features() -> io::Result<()> {
+        let state = decode(br#"{"queue":["old.wav"],"track":99,"position":7.5,"volume":0.42}"#)?;
+        assert_eq!(state.queue, [PathBuf::from("old.wav")]);
+        assert_eq!(state.track, 0);
+        assert_eq!(state.position, 7.5);
+        assert_eq!(state.volume, 0.42);
+        assert_eq!(state.repeat, RepeatMode::Off);
+        assert_eq!(state.optics.bands, 40);
+        Ok(())
+    }
+
+    #[test]
+    fn partial_config_reports_an_error_and_valid_ranges_are_clamped() -> io::Result<()> {
+        assert_eq!(
+            decode(b"{").err().map(|error| error.kind()),
+            Some(io::ErrorKind::UnexpectedEof)
+        );
+        let state = decode(br#"{"volume":5,"position":-1,"optics":{"fps":0,"bands":100}}"#)?;
+        assert_eq!(state.volume, 1.0);
+        assert_eq!(state.position, 0.0);
+        assert_eq!(state.optics.fps, 10);
+        assert_eq!(state.optics.bands, 64);
+        Ok(())
+    }
 }

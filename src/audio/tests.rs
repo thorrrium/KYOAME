@@ -360,7 +360,10 @@ fn worker_seeks_and_stops_while_ring_is_full_and_paused() -> Result<()> {
                     },
                 ..
             } => boundary = Some(at_frame),
-            Message::Immediate(PlayerEvent::TrackError(error)) => return Err(error),
+            Message::Immediate {
+                event: PlayerEvent::TrackError(error),
+                ..
+            } => return Err(error),
             _ => {}
         }
     }

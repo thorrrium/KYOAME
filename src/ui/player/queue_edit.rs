@@ -55,15 +55,71 @@ fn edit(queue: &mut Vec<PathBuf>, active: usize, action: Edit) -> Option<(usize,
 
 impl Player {
     pub(super) fn edit_queue(&mut self, action: Edit) {
+        let mut order = self.shuffle_order.clone();
+        let mut history = self.shuffle_history.clone();
+        let mut next = None;
+        if self.state.shuffle {
+            let count = self.state.queue.len();
+            if order.len() != count {
+                order = (0..count).collect();
+            }
+            match &action {
+                Edit::Move { from, to } => {
+                    if let (Some(from), Some(to)) = (
+                        order.iter().position(|index| index == from),
+                        order.iter().position(|index| index == to),
+                    ) {
+                        let track = order.remove(from);
+                        order.insert(to, track);
+                        self.set_queue_order(order, true);
+                    }
+                    return;
+                }
+                Edit::Append(paths) => order.extend(count..count + paths.len()),
+                Edit::Next(paths) => {
+                    let insert = (self.state.track + 1).min(count);
+                    let at = order
+                        .iter()
+                        .position(|&index| index == self.state.track)
+                        .map_or(0, |index| index + 1);
+                    for index in order.iter_mut().chain(&mut history) {
+                        if *index >= insert {
+                            *index += paths.len();
+                        }
+                    }
+                    order.splice(at..at, insert..insert + paths.len());
+                }
+                Edit::Remove(removed) => {
+                    if *removed == self.state.track {
+                        let at = order.iter().position(|index| index == removed).unwrap_or(0);
+                        next = Some(at);
+                    }
+                    order.retain(|index| index != removed);
+                    history.retain(|index| index != removed);
+                    for index in order.iter_mut().chain(&mut history) {
+                        *index -= usize::from(*index > *removed);
+                    }
+                }
+                Edit::Clear => {
+                    order.clear();
+                    history.clear();
+                }
+            }
+        }
         let previous = self.state.queue.clone();
         let Some((track, keep_position)) = edit(&mut self.state.queue, self.state.track, action)
         else {
             return;
         };
-        if self.engine.is_some() && !self.send_queue() {
+        let track = next
+            .and_then(|at| order.get(at.min(order.len().saturating_sub(1))))
+            .copied()
+            .unwrap_or(track);
+        if !self.send_queue(order) {
             self.state.queue = previous;
             return;
         }
+        self.shuffle_history = history;
         let paused = !self.playing;
         let position = if keep_position {
             self.state.position

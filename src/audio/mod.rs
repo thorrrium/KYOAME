@@ -3,6 +3,7 @@ mod decoder;
 mod dsp;
 mod engine;
 mod inspect;
+mod queue_order;
 mod resample;
 mod spectrum;
 mod tap;
@@ -13,6 +14,7 @@ pub use engine::{
     AudioEngine, Diagnostics, OutputInfo, PlayerCommand, PlayerEvent, RepeatMode, SpectrumFrame,
     TrackSource,
 };
+pub use queue_order::{shuffled_queue, shuffled_round};
 pub use spectrum::SpectrumSettings;
 
 type Result<T> = std::result::Result<T, String>;

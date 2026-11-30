@@ -47,6 +47,7 @@ impl RepeatMode {
 
 #[derive(Debug)]
 pub enum PlayerCommand {
+    SetQueueOrder(Option<Vec<usize>>),
     Play(usize),
     Pause,
     Resume,
@@ -67,6 +68,7 @@ pub enum PlayerCommand {
 
 #[derive(Debug, Clone)]
 pub enum PlayerEvent {
+    QueueOrderChanged(Vec<usize>),
     TrackStarted(usize),
     SegmentStart {
         at_frame: u64,
@@ -76,6 +78,10 @@ pub enum PlayerEvent {
     },
     EndOfQueue,
     TrackError(String),
+    TrackSkipped {
+        track: usize,
+        error: String,
+    },
     DeviceChanged(String),
     DeviceLost(String),
     Stopped,
@@ -149,7 +155,7 @@ pub struct AudioEngine {
     shared: Arc<Shared>,
     pub output: OutputInfo,
     boundaries: VecDeque<(u64, u64, PlayerEvent)>,
-    outbox: VecDeque<PlayerEvent>,
+    outbox: VecDeque<(Option<u64>, PlayerEvent)>,
     segment: Option<Segment>,
     last_position: (f64, f64),
     stopped: bool,
@@ -432,14 +438,23 @@ impl AudioEngine {
                     })
             });
         next.command(PlayerCommand::LoadPlaylist(snapshot.playlist))?;
+        next.command(PlayerCommand::SetQueueOrder(snapshot.order))?;
         next.command(PlayerCommand::SetRepeat(snapshot.repeat))?;
         if let Some((track, position, total)) = restore {
             next.cue(track, position, snapshot.paused || self.ended)?;
             next.last_position = (position, total);
         }
-        next.outbox = std::mem::take(&mut self.outbox);
+        next.outbox = self
+            .outbox
+            .drain(..)
+            .filter(|(generation, event)| {
+                generation.is_none()
+                    || (*generation == Some(epoch) && matches!(event, PlayerEvent::EndOfQueue))
+            })
+            .map(|(_, event)| (None, event))
+            .collect();
         next.outbox
-            .push_back(PlayerEvent::DeviceChanged(next.output.device.clone()));
+            .push_back((None, PlayerEvent::DeviceChanged(next.output.device.clone())));
         *self = next;
         Ok(())
     }
@@ -471,7 +486,7 @@ impl AudioEngine {
                 eprintln!("Не удалось остановить звук при потере выхода: {error}");
             }
             self.outbox
-                .push_back(PlayerEvent::DeviceLost(self.output.device.clone()));
+                .push_back((None, PlayerEvent::DeviceLost(self.output.device.clone())));
         }
         if error != 0 || default_changed {
             self.recovery.get_or_insert(Recovery::Retry);
@@ -487,7 +502,7 @@ impl AudioEngine {
     fn poll(&mut self) -> u64 {
         while let Ok(message) = self.receiver.try_recv() {
             match message {
-                Message::Immediate(event) => self.outbox.push_back(event),
+                Message::Immediate { epoch, event } => self.outbox.push_back((Some(epoch), event)),
                 Message::Boundary { at, epoch, event } => {
                     self.boundaries.push_back((at, epoch, event))
                 }
@@ -517,7 +532,8 @@ impl AudioEngine {
                         .segment
                         .is_none_or(|s| s.track != *track || s.epoch != event_epoch)
                     {
-                        self.outbox.push_back(PlayerEvent::TrackStarted(*track));
+                        self.outbox
+                            .push_back((Some(epoch), PlayerEvent::TrackStarted(*track)));
                     }
                     self.segment = Some(Segment {
                         at,
@@ -539,15 +555,29 @@ impl AudioEngine {
                 PlayerEvent::EndOfQueue => self.ended = true,
                 _ => {}
             }
-            self.outbox.push_back(event);
+            self.outbox.push_back((Some(epoch), event));
         }
         read
     }
 
     pub fn events(&mut self) -> Vec<PlayerEvent> {
+        self.events_and_position().0
+    }
+
+    pub fn events_and_position(&mut self) -> (Vec<PlayerEvent>, (f64, f64)) {
         self.check_output();
-        self.poll();
-        self.outbox.drain(..).collect()
+        let position = self.read_position();
+        let epoch = self.shared.epoch.load(Ordering::Acquire);
+        let events = self
+            .outbox
+            .drain(..)
+            .filter_map(|(generation, event)| {
+                generation
+                    .is_none_or(|generation| generation == epoch)
+                    .then_some(event)
+            })
+            .collect();
+        (events, position)
     }
 
     pub fn position(&mut self) -> (f64, f64) {

@@ -99,9 +99,13 @@ fn events(engine: &mut AudioEngine, last_spectrum: &mut u64) {
             ),
             PlayerEvent::EndOfQueue => println!("Очередь закончилась. Для повтора: play 1"),
             PlayerEvent::TrackError(error) => eprintln!("Ошибка звука: {error}"),
+            PlayerEvent::TrackSkipped { track, error } => {
+                eprintln!("Пропущен трек {}: {error}", track + 1)
+            }
             PlayerEvent::DeviceChanged(name) => println!("Устройство вывода: {name}"),
             PlayerEvent::DeviceLost(name) => eprintln!("Устройство пропало: {name}"),
             PlayerEvent::Stopped => println!("Остановлено"),
+            PlayerEvent::QueueOrderChanged(_) => {}
         }
     }
     let frame = engine.spectrum();

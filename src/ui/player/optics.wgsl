@@ -169,5 +169,14 @@ fn overlay(input: Vertex) -> @location(0) vec4<f32> {
             }
         }
     }
+    let glitch = data[10].w;
+    if glitch > 0.0 {
+        let stripe = px.y / 7u;
+        let seed = stripe * 1499u + u32(time * 42.0) * 811u;
+        let flicker = noise(seed);
+        let tint = mix(data[3].rgb, data[4].rgb, noise(seed + 2u));
+        let sweep = step(noise(seed + 1u), input.uv.x);
+        result = over(result, tint, glitch * (0.035 + step(0.84, flicker) * sweep * 0.19));
+    }
     return result;
 }

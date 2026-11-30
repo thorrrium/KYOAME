@@ -25,12 +25,20 @@ use super::{
 
 const TOP: f32 = 46.0;
 const BAR: f32 = 74.0;
-const SIDE: f32 = 216.0;
-const QUEUE: f32 = 296.0;
 const SEARCH: &str = "library-search";
 
 #[path = "catalog.rs"]
 mod catalog;
+
+#[derive(PartialEq)]
+struct SettingsSnapshot {
+    optics: crate::persist::Optics,
+    scale: Option<u8>,
+    background: BackgroundSpectrum,
+    rain: LibraryRain,
+    device: Option<String>,
+    normalization: (bool, f32),
+}
 
 #[derive(Default)]
 pub(super) struct Layout {
@@ -53,6 +61,8 @@ pub(super) struct Layout {
     last_title: String,
     title_since: Option<Instant>,
     applied_scale: Option<f32>,
+    glitch: Option<(Instant, f32)>,
+    settings_glitch_pending: bool,
 }
 
 impl Player {
@@ -79,6 +89,7 @@ impl Player {
         }
 
         self.shortcuts(&ctx);
+        let previous_settings = self.settings_snapshot();
         let p = PALETTES
             .get(self.state.palette)
             .copied()
@@ -114,6 +125,25 @@ impl Player {
         let width = screen.width();
         let wide_side = width >= 880.0;
         let wide_queue = width >= 1180.0;
+        let rail = 32.0;
+        let queue_min = if self.state.panels.queue_collapsed {
+            rail
+        } else {
+            170.0
+        };
+        let menu_max =
+            (width - 460.0 - if wide_queue { queue_min } else { 0.0 }).clamp(150.0, 560.0);
+        let menu_width = if self.state.panels.menu_collapsed {
+            rail
+        } else {
+            self.state.panels.menu_width.min(menu_max)
+        };
+        let queue_max = (width - 460.0 - menu_width).clamp(170.0, 640.0);
+        let queue_width = if self.state.panels.queue_collapsed {
+            rail
+        } else {
+            self.state.panels.queue_width.min(queue_max)
+        };
         if wide_side {
             self.layout.side = false;
         }
@@ -132,15 +162,69 @@ impl Player {
 
         if wide_side {
             egui::Panel::left("sidebar")
-                .exact_size(SIDE)
-                .frame(panel(shell, 10, 14))
-                .show(ui, |ui| self.side(ui, p));
+                .exact_size(menu_width)
+                .resizable(false)
+                .frame(panel(
+                    shell,
+                    if self.state.panels.menu_collapsed {
+                        4
+                    } else {
+                        10
+                    },
+                    8,
+                ))
+                .show(ui, |ui| {
+                    let collapsed = self.state.panels.menu_collapsed;
+                    if column_toggle(
+                        ui,
+                        p,
+                        if collapsed { ">" } else { "<" },
+                        if collapsed {
+                            "Развернуть меню"
+                        } else {
+                            "Свернуть меню"
+                        },
+                    ) {
+                        self.state.panels.menu_collapsed = !collapsed;
+                        self.dirty = true;
+                    }
+                    if !collapsed {
+                        self.side(ui, p);
+                    }
+                });
         }
         if wide_queue {
             egui::Panel::right("queue")
-                .exact_size(QUEUE)
-                .frame(panel(shell, 12, 14))
-                .show(ui, |ui| self.queue(ui, p));
+                .exact_size(queue_width)
+                .resizable(false)
+                .frame(panel(
+                    shell,
+                    if self.state.panels.queue_collapsed {
+                        4
+                    } else {
+                        12
+                    },
+                    8,
+                ))
+                .show(ui, |ui| {
+                    let collapsed = self.state.panels.queue_collapsed;
+                    if column_toggle(
+                        ui,
+                        p,
+                        if collapsed { "<" } else { ">" },
+                        if collapsed {
+                            "Развернуть очередь"
+                        } else {
+                            "Свернуть очередь"
+                        },
+                    ) {
+                        self.state.panels.queue_collapsed = !collapsed;
+                        self.dirty = true;
+                    }
+                    if !collapsed {
+                        self.queue(ui, p);
+                    }
+                });
         }
         let margin = if wide_queue { 22 } else { 14 };
         egui::CentralPanel::default()
@@ -158,20 +242,63 @@ impl Player {
             });
 
         let middle = rect_between(screen, TOP, BAR);
+        if wide_side
+            && !self.layout.settings
+            && !self.layout.eq_open
+            && !self.state.panels.menu_collapsed
+            && let Some(width) = grip(ui, p, middle, true, menu_width, 150.0..=menu_max)
+        {
+            self.state.panels.menu_width = width;
+            self.dirty = true;
+        }
+        if wide_queue
+            && !self.layout.settings
+            && !self.layout.eq_open
+            && !self.state.panels.queue_collapsed
+            && let Some(width) = grip(ui, p, middle, false, queue_width, 170.0..=queue_max)
+        {
+            self.state.panels.queue_width = width;
+            self.dirty = true;
+        }
+
         if self.layout.side {
-            let rect = Rect::from_min_size(middle.min, vec2(SIDE, middle.height()));
+            let limit = (middle.width() - 40.0).clamp(150.0, 560.0);
+            let width = self.state.panels.menu_width.min(limit);
+            let rect = Rect::from_min_size(middle.min, vec2(width, middle.height()));
             drawer(&ctx, "side-drawer", rect, panel(p, 10, 14), |ui| {
+                if column_toggle(ui, p, "<", "Свернуть меню") {
+                    self.layout.side = false;
+                }
                 self.side(ui, p)
             });
+            if !self.layout.settings
+                && !self.layout.eq_open
+                && let Some(width) = grip(ui, p, middle, true, width, 150.0..=limit)
+            {
+                self.state.panels.menu_width = width;
+                self.dirty = true;
+            }
         }
         if self.layout.queue {
+            let limit = (middle.width() - 40.0).clamp(170.0, 640.0);
+            let width = self.state.panels.queue_width.min(limit);
             let rect = Rect::from_min_size(
-                pos2(middle.right() - QUEUE, middle.top()),
-                vec2(QUEUE, middle.height()),
+                pos2(middle.right() - width, middle.top()),
+                vec2(width, middle.height()),
             );
             drawer(&ctx, "queue-drawer", rect, panel(p, 12, 14), |ui| {
+                if column_toggle(ui, p, ">", "Свернуть очередь") {
+                    self.layout.queue = false;
+                }
                 self.queue(ui, p)
             });
+            if !self.layout.settings
+                && !self.layout.eq_open
+                && let Some(width) = grip(ui, p, middle, false, width, 170.0..=limit)
+            {
+                self.state.panels.queue_width = width;
+                self.dirty = true;
+            }
         }
         let settings_progress =
             ctx.animate_bool(egui::Id::unique("settings-slide"), self.layout.settings);
@@ -184,7 +311,15 @@ impl Player {
         self.volume_osd(&ctx, p, screen);
         self.catalog_dialogs(&ctx, p);
         self.draw_toast(&ctx, p, screen);
-        if let (Some(effects), Some(data)) = (&self.effects, optics) {
+        self.layout.settings_glitch_pending |= previous_settings != self.settings_snapshot();
+        if self.layout.settings_glitch_pending && !ctx.input(|input| input.pointer.primary_down()) {
+            self.layout.settings_glitch_pending = false;
+            self.trigger_glitch(0.48);
+        }
+        let glitch = self.layout_glitch(&ctx);
+        super::effects::style_text(&ctx, ui.layer_id(), p, self.state.optics.glow, glitch);
+        if let (Some(effects), Some(mut data)) = (&self.effects, optics) {
+            data.set_glitch(glitch);
             effects.overlay(&ctx, screen, &data);
         }
     }
@@ -258,7 +393,7 @@ impl Player {
             if modifiers.shift {
                 if !repeat {
                     match key {
-                        Key::ArrowLeft => self.step(-1),
+                        Key::ArrowLeft => self.previous(),
                         Key::ArrowRight => self.step(1),
                         _ => {}
                     }
@@ -278,10 +413,10 @@ impl Player {
                 }
                 Key::Enter => {
                     if !self.layout.now
-                        && let Some(path) = self.layout.catalog.selected_path()
+                        && let Some(index) = self.layout.catalog.selected_index()
                     {
                         ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Enter));
-                        self.play_library_path(path);
+                        self.play_catalog_row(index);
                     }
                 }
                 Key::M => self.mute(),
@@ -313,8 +448,44 @@ impl Player {
     }
 
     fn set_palette(&mut self, index: usize) {
+        if self.state.palette == index {
+            return;
+        }
         self.state.palette = index;
         self.dirty = true;
+        self.trigger_glitch(1.0);
+    }
+
+    fn settings_snapshot(&self) -> SettingsSnapshot {
+        SettingsSnapshot {
+            optics: self.state.optics,
+            scale: self.state.scale,
+            background: self.state.background_spectrum,
+            rain: self.state.library_rain,
+            device: self.state.device.clone(),
+            normalization: (self.state.normalize_volume, self.state.normalize_preamp),
+        }
+    }
+
+    fn trigger_glitch(&mut self, strength: f32) {
+        if self.state.optics.glitch {
+            self.layout.glitch = Some((Instant::now(), strength));
+        }
+    }
+
+    fn layout_glitch(&mut self, ctx: &egui::Context) -> f32 {
+        if !self.state.optics.glitch {
+            self.layout.glitch = None;
+        }
+        if let Some((start, strength)) = self.layout.glitch {
+            let remaining = 1.0 - start.elapsed().as_secs_f32() / 0.24;
+            if remaining > 0.0 {
+                ctx.request_repaint_after(std::time::Duration::from_millis(12));
+                return remaining * strength;
+            }
+            self.layout.glitch = None;
+        }
+        0.0
     }
 
     pub(super) fn set_volume(&mut self, value: f32) {
@@ -344,14 +515,6 @@ impl Player {
     fn favorite(&mut self) {
         if let Some(path) = self.state.queue.get(self.state.track).cloned() {
             self.toggle_favorite(path);
-        }
-    }
-
-    fn previous(&mut self) {
-        if self.state.position > 3.0 {
-            self.seek(0.0);
-        } else {
-            self.step(-1);
         }
     }
 
@@ -612,6 +775,10 @@ impl Player {
     fn now_page(&mut self, ui: &mut Ui, p: Palette) {
         egui::ScrollArea::vertical()
             .id_salt("now-scroll")
+            .scroll_source(egui::scroll_area::ScrollSource {
+                drag: egui::scroll_area::DragScroll::Never,
+                ..Default::default()
+            })
             .show(ui, |ui| {
                 if labeled_icon(ui, p, Icon::Back, "БИБЛИОТЕКА · ESC", false).clicked() {
                     self.layout.now = false;
@@ -721,7 +888,41 @@ impl Player {
                         &self.spectrum,
                         self.state.spectrum_mode,
                         (self.animation_start.elapsed().as_millis() / 90) as usize,
+                        self.state.panels.spectrum_height,
                     );
+                    let (handle, response) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), 18.0),
+                        egui::Sense::click_and_drag(),
+                    );
+                    let response = response
+                        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical)
+                        .on_hover_text("Изменить высоту визуализатора");
+                    let center = handle.center();
+                    let color = if response.hovered() || response.dragged() {
+                        p.acc
+                    } else {
+                        p.line
+                    };
+                    ui.painter().hline(
+                        center.x - 22.0..=center.x + 22.0,
+                        center.y,
+                        Stroke::new(2.0, color),
+                    );
+                    if !self.layout.settings
+                        && !self.layout.eq_open
+                        && let Some(height) = drag_dimension(
+                            ui,
+                            response.id,
+                            handle,
+                            1,
+                            1.0,
+                            self.state.panels.spectrum_height,
+                        )
+                    {
+                        let height = height.clamp(150.0, 1000.0);
+                        self.dirty |= self.state.panels.spectrum_height != height;
+                        self.state.panels.spectrum_height = height;
+                    }
                 });
             });
     }
@@ -911,10 +1112,11 @@ impl Player {
                 self.step(1);
             }
         });
-        if !compact {
-            ui.add_enabled_ui(false, |ui| {
-                button(ui, p, "SHUF", false).on_hover_text("Перемешивание");
-            });
+        if button(ui, p, "SHUF", self.state.shuffle)
+            .on_hover_text("Перемешивание")
+            .clicked()
+        {
+            self.toggle_shuffle();
         }
         let mode = self.state.repeat;
         let (caption, tooltip) = match mode {
@@ -1001,79 +1203,97 @@ impl Player {
             );
             ui.add_space(10.0);
             egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::CollapsingHeader::new("ЗВУК")
-                    .id_salt(self.layout.output)
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        label(ui, p, "Устройство вывода", 12.0);
-                        self.output_picker(ui);
+                settings_section(ui, p, "ЗВУК", true, |ui| {
+                    if reset_button(ui, p) {
+                        self.state.normalize_volume = false;
+                        self.state.normalize_preamp = 0.0;
+                        if self.state.device.is_some()
+                            && (self.engine.is_none()
+                                || self
+                                    .send(pslsvt_snd::audio::PlayerCommand::SetOutputDevice(None)))
+                        {
+                            self.state.device = None;
+                        }
+                        self.dirty = true;
+                    }
+                    label(ui, p, "Устройство вывода", 12.0);
+                    self.output_picker(ui);
+                    self.dirty |= ui
+                        .checkbox(&mut self.state.normalize_volume, "Выравнивать громкость")
+                        .changed();
+                    ui.add_enabled_ui(self.state.normalize_volume, |ui| {
                         self.dirty |= ui
-                            .checkbox(&mut self.state.normalize_volume, "Выравнивать громкость")
+                            .add(
+                                egui::Slider::new(&mut self.state.normalize_preamp, -6.0..=6.0)
+                                    .step_by(0.5)
+                                    .suffix(" дБ")
+                                    .text("Предусиление"),
+                            )
                             .changed();
-                        ui.add_enabled_ui(self.state.normalize_volume, |ui| {
-                            self.dirty |= ui
-                                .add(
-                                    egui::Slider::new(&mut self.state.normalize_preamp, -6.0..=6.0)
-                                        .step_by(0.5)
-                                        .suffix(" дБ")
-                                        .text("Предусиление"),
-                                )
-                                .changed();
-                        });
                     });
-                egui::CollapsingHeader::new("БИБЛИОТЕКА")
-                    .default_open(true)
-                    .show(ui, |ui| self.library_settings(ui, p));
+                });
+                settings_section(ui, p, "БИБЛИОТЕКА", true, |ui| {
+                    if reset_button(ui, p) {
+                        self.layout.folder_input.clear();
+                        self.layout.playlist_input.clear();
+                    }
+                    self.library_settings(ui, p);
+                });
                 self.optics_settings(ui, p);
-                egui::CollapsingHeader::new("ИНТЕРФЕЙС")
-                    .default_open(!self.layout.output)
-                    .show(ui, |ui| {
-                        label(ui, p, "Масштаб интерфейса", 12.0);
-                        ui.horizontal(|ui| {
-                            for (text, scale) in [("1×", Some(1)), ("2×", Some(2)), ("АВТО", None)]
-                            {
-                                if button(ui, p, text, self.state.scale == scale).clicked() {
-                                    self.state.scale = scale;
-                                    self.dirty = true;
-                                    ctx.request_repaint();
-                                }
+                settings_section(ui, p, "ИНТЕРФЕЙС", !self.layout.output, |ui| {
+                    if reset_button(ui, p) {
+                        self.state.scale = None;
+                        self.state.background_spectrum = BackgroundSpectrum::default();
+                        self.state.library_rain = LibraryRain::default();
+                        self.state.panels = crate::persist::Panels::default();
+                        self.dirty = true;
+                    }
+                    label(ui, p, "Масштаб интерфейса", 12.0);
+                    ui.horizontal(|ui| {
+                        for (text, scale) in [("1×", Some(1)), ("2×", Some(2)), ("АВТО", None)]
+                        {
+                            if button(ui, p, text, self.state.scale == scale).clicked() {
+                                self.state.scale = scale;
+                                self.dirty = true;
+                                ctx.request_repaint();
                             }
-                        });
-                        label(ui, p, "ФОН-ЭКВАЛАЙЗЕР", 12.0);
-                        let current = self.state.background_spectrum;
-                        let modes = [
-                            ("Только «Сейчас звучит»", BackgroundSpectrum::NowPlaying),
-                            ("Везде", BackgroundSpectrum::Everywhere),
-                            ("Выкл", BackgroundSpectrum::Off),
-                        ];
-                        let current_label = match current {
-                            BackgroundSpectrum::NowPlaying => modes[0].0,
-                            BackgroundSpectrum::Everywhere => modes[1].0,
-                            BackgroundSpectrum::Off => modes[2].0,
-                        };
-                        egui::ComboBox::from_id_salt("background-spectrum")
-                            .selected_text(current_label)
-                            .show_ui(ui, |ui| {
-                                for (title, mode) in modes {
-                                    ui.selectable_value(
-                                        &mut self.state.background_spectrum,
-                                        mode,
-                                        title,
-                                    );
-                                }
-                            });
-                        self.dirty |= current != self.state.background_spectrum;
-                        label(ui, p, "ДОЖДЬ В БИБЛИОТЕКЕ", 12.0);
-                        for (title, mode) in [
-                            ("Спокойный", LibraryRain::Quiet),
-                            ("Полный", LibraryRain::Full),
-                            ("Выкл", LibraryRain::Off),
-                        ] {
-                            self.dirty |= ui
-                                .radio_value(&mut self.state.library_rain, mode, title)
-                                .changed();
                         }
                     });
+                    label(ui, p, "ФОН-ЭКВАЛАЙЗЕР", 12.0);
+                    let current = self.state.background_spectrum;
+                    let modes = [
+                        ("Только «Сейчас звучит»", BackgroundSpectrum::NowPlaying),
+                        ("Везде", BackgroundSpectrum::Everywhere),
+                        ("Выкл", BackgroundSpectrum::Off),
+                    ];
+                    let current_label = match current {
+                        BackgroundSpectrum::NowPlaying => modes[0].0,
+                        BackgroundSpectrum::Everywhere => modes[1].0,
+                        BackgroundSpectrum::Off => modes[2].0,
+                    };
+                    egui::ComboBox::from_id_salt("background-spectrum")
+                        .selected_text(current_label)
+                        .show_ui(ui, |ui| {
+                            for (title, mode) in modes {
+                                ui.selectable_value(
+                                    &mut self.state.background_spectrum,
+                                    mode,
+                                    title,
+                                );
+                            }
+                        });
+                    self.dirty |= current != self.state.background_spectrum;
+                    label(ui, p, "ДОЖДЬ В БИБЛИОТЕКЕ", 12.0);
+                    for (title, mode) in [
+                        ("Спокойный", LibraryRain::Quiet),
+                        ("Полный", LibraryRain::Full),
+                        ("Выкл", LibraryRain::Off),
+                    ] {
+                        self.dirty |= ui
+                            .radio_value(&mut self.state.library_rain, mode, title)
+                            .changed();
+                    }
+                });
             });
         });
     }
@@ -1176,10 +1396,7 @@ impl Player {
             }
             if !self.state.queue.is_empty() && button(ui, p, "Экспорт очереди", false).clicked()
             {
-                self.library_command(LibraryCommand::ExportPlaylist(
-                    path,
-                    self.state.queue.clone(),
-                ));
+                self.library_command(LibraryCommand::ExportPlaylist(path, self.queue_paths()));
             }
         });
     }
@@ -1260,6 +1477,117 @@ impl Player {
 fn entered_path(text: &str) -> Option<PathBuf> {
     let text = text.trim().trim_matches('"');
     (!text.is_empty()).then(|| PathBuf::from(text))
+}
+
+fn column_toggle(ui: &mut Ui, p: Palette, glyph: &str, title: &str) -> bool {
+    ui.add_sized(
+        [22.0, 22.0],
+        egui::Button::new(RichText::new(glyph).font(pixel_font(11.0)).color(p.hi)).fill(p.pan),
+    )
+    .on_hover_text(title)
+    .clicked()
+}
+
+fn grip(
+    ui: &mut Ui,
+    p: Palette,
+    area: Rect,
+    is_menu: bool,
+    shown: f32,
+    range: std::ops::RangeInclusive<f32>,
+) -> Option<f32> {
+    let x = if is_menu {
+        area.left() + shown
+    } else {
+        area.right() - shown
+    };
+    let rect = Rect::from_min_max(pos2(x - 5.0, area.top()), pos2(x + 5.0, area.bottom()));
+    let id = ui.scope_id().with(("column-grip", is_menu));
+    let response = ui
+        .interact(rect, id, egui::Sense::drag())
+        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal)
+        .on_hover_text("Изменить ширину колонки");
+    let color = if response.hovered() || response.dragged() {
+        p.acc
+    } else {
+        p.line
+    };
+    ui.painter()
+        .vline(x, area.y_range(), Stroke::new(1.0, color));
+    let direction = if is_menu { 1.0 } else { -1.0 };
+    drag_dimension(ui, id, rect, 0, direction, shown)
+        .map(|width| width.clamp(*range.start(), *range.end()))
+        .filter(|width| *width != shown)
+}
+
+fn drag_dimension(
+    ui: &Ui,
+    id: egui::Id,
+    handle: Rect,
+    axis: usize,
+    direction: f32,
+    size: f32,
+) -> Option<f32> {
+    let (press, pointer, down) = ui.input(|input| {
+        let press = input.events.iter().find_map(|event| match event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } => Some(*pos),
+            _ => None,
+        });
+        (
+            press,
+            input.pointer.interact_pos(),
+            input.pointer.primary_down(),
+        )
+    });
+    let gesture_id = id.with("resize-gesture");
+    let grip = handle.intersect(ui.clip_rect());
+    ui.ctx().data_mut(|data| {
+        if let Some(press) = press {
+            data.remove::<(f32, f32)>(gesture_id);
+            if grip.contains(press) {
+                data.insert_temp(gesture_id, (press[axis], size));
+            }
+        }
+        let gesture = data.get_temp::<(f32, f32)>(gesture_id);
+        if !down {
+            data.remove::<(f32, f32)>(gesture_id);
+        }
+        let (origin, start_size) = gesture?;
+        let delta = pointer?[axis] - origin;
+        (delta.abs() >= 1.0).then_some(start_size + direction * delta)
+    })
+}
+
+pub(super) fn settings_section(
+    ui: &mut Ui,
+    p: Palette,
+    title: &str,
+    open: bool,
+    contents: impl FnOnce(&mut Ui),
+) {
+    egui::Frame::NONE
+        .fill(p.pan.gamma_multiply(0.48))
+        .stroke(Stroke::new(1.0, p.line))
+        .inner_margin(egui::Margin::symmetric(8, 7))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            egui::CollapsingHeader::new(RichText::new(title).font(label_font(13.0)).color(p.hi))
+                .default_open(open)
+                .show(ui, |ui| {
+                    ui.add_space(5.0);
+                    contents(ui);
+                });
+        });
+    ui.add_space(7.0);
+}
+
+pub(super) fn reset_button(ui: &mut Ui, p: Palette) -> bool {
+    button(ui, p, "По умолчанию", false).clicked()
 }
 
 fn panel(p: Palette, x: i8, y: i8) -> egui::Frame {

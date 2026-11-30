@@ -2,15 +2,37 @@ use std::ops::RangeInclusive;
 
 use eframe::egui::{self, Ui};
 
-use crate::{persist::RainSet, ui::theme::Palette};
+use crate::{
+    persist::{Optics, RainSet},
+    ui::theme::Palette,
+};
 
-use super::{Player, widgets::label};
+use super::{
+    Player,
+    layout::{reset_button, settings_section},
+    widgets::label,
+};
 
 impl Player {
     pub(super) fn optics_settings(&mut self, ui: &mut Ui, p: Palette) {
         let optics = &mut self.state.optics;
         let previous_spectrum = optics.spectrum();
-        egui::CollapsingHeader::new("ЭЛТ").show(ui, |ui| {
+        let defaults = Optics::default();
+        settings_section(ui, p, "ЭЛТ", false, |ui| {
+            if reset_button(ui, p) {
+                *optics = Optics {
+                    glow: defaults.glow,
+                    glitch: defaults.glitch,
+                    scan: defaults.scan,
+                    grain: defaults.grain,
+                    film: defaults.film,
+                    vignette: defaults.vignette,
+                    retrace: defaults.retrace,
+                    ..*optics
+                };
+                self.dirty = true;
+            }
+            self.dirty |= ui.checkbox(&mut optics.glitch, "Глитчи").changed();
             ui.horizontal_wrapped(|ui| {
                 self.dirty |= ui.checkbox(&mut optics.grain, "Зерно").changed();
                 self.dirty |= ui.checkbox(&mut optics.vignette, "Виньетка").changed();
@@ -19,11 +41,25 @@ impl Player {
                     .changed();
             });
             ui.horizontal_wrapped(|ui| {
+                self.dirty |= fader(ui, p, "СВЕЧЕНИЕ", &mut optics.glow, 0.0..=14.0, "", 0.5);
                 self.dirty |= fader(ui, p, "СКАН-ЛИНИИ", &mut optics.scan, 0.0..=2.0, "", 0.05);
                 self.dirty |= fader(ui, p, "СТАРАЯ ПЛЁНКА", &mut optics.film, 0..=100, "%", 1.0);
             });
         });
-        egui::CollapsingHeader::new("ДОЖДЬ И СЕТКА").show(ui, |ui| {
+        settings_section(ui, p, "ДОЖДЬ И СЕТКА", false, |ui| {
+            if reset_button(ui, p) {
+                *optics = Optics {
+                    grid: defaults.grid,
+                    rain: defaults.rain,
+                    rain_set: defaults.rain_set,
+                    rain_speed: defaults.rain_speed,
+                    rain_density: defaults.rain_density,
+                    rain_brightness: defaults.rain_brightness,
+                    rain_trail: defaults.rain_trail,
+                    ..*optics
+                };
+                self.dirty = true;
+            }
             ui.horizontal_wrapped(|ui| {
                 self.dirty |= ui.checkbox(&mut optics.grid, "Реперная сетка").changed();
                 self.dirty |= ui.checkbox(&mut optics.rain, "Дождь символов").changed();
@@ -58,6 +94,8 @@ impl Player {
                     "%",
                     1.0,
                 );
+            });
+            ui.horizontal_wrapped(|ui| {
                 self.dirty |= fader(
                     ui,
                     p,
@@ -70,7 +108,20 @@ impl Player {
                 self.dirty |= fader(ui, p, "СЛЕД", &mut optics.rain_trail, 4..=26, "", 1.0);
             });
         });
-        egui::CollapsingHeader::new("ВИЗУАЛИЗАТОР").show(ui, |ui| {
+        settings_section(ui, p, "ВИЗУАЛИЗАТОР", false, |ui| {
+            if reset_button(ui, p) {
+                *optics = Optics {
+                    bands: defaults.bands,
+                    fps: defaults.fps,
+                    gravity: defaults.gravity,
+                    smoothing_ms: defaults.smoothing_ms,
+                    spread: defaults.spread,
+                    sensitivity: defaults.sensitivity,
+                    depth: defaults.depth,
+                    ..*optics
+                };
+                self.dirty = true;
+            }
             let width = ui.ctx().content_rect().right() - ui.cursor().left();
             let columns = (width / 126.0).floor().clamp(1.0, 3.0) as usize;
             egui::Grid::new("spectrum-faders").show(ui, |ui| {
