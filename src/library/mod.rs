@@ -189,11 +189,7 @@ pub struct Library {
 
 impl Library {
     pub fn start(queue: Vec<PathBuf>) -> Result<Self> {
-        let path = dirs::data_dir()
-            .ok_or("не найдена папка данных")?
-            .join("pslsvt")
-            .join("library.db");
-        Self::open(path, queue)
+        Self::open(crate::persist::library_path()?, queue)
     }
 
     fn open(path: PathBuf, queue: Vec<PathBuf>) -> Result<Self> {

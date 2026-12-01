@@ -1491,6 +1491,25 @@ impl Player {
                             .changed();
                     }
                 });
+                #[cfg(feature = "portable")]
+                settings_section(ui, p, "ЛИЦЕНЗИИ ШРИФТОВ", false, |ui| {
+                    for (name, license) in [
+                        (
+                            "DotGothic16",
+                            include_str!("../../../assets/fonts/DotGothic16-OFL.txt"),
+                        ),
+                        (
+                            "IBM Plex Mono",
+                            include_str!("../../../assets/fonts/IBMPlexMono-OFL.txt"),
+                        ),
+                        (
+                            "Silkscreen",
+                            include_str!("../../../assets/fonts/Silkscreen-OFL.txt"),
+                        ),
+                    ] {
+                        egui::CollapsingHeader::new(name).show(ui, |ui| ui.label(license));
+                    }
+                });
             });
         });
     }

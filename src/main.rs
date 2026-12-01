@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, feature = "desktop"), windows_subsystem = "windows")]
+
 mod console;
 mod library;
 mod persist;
@@ -70,8 +72,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .chain(args)
         .map(std::path::PathBuf::from)
         .collect();
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/pslsvt-snd.png"))?;
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
+            .with_icon(icon)
             .with_inner_size(if shell {
                 [1160.0, 740.0]
             } else {

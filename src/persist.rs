@@ -288,10 +288,25 @@ impl Default for PlayerState {
     }
 }
 
+fn data_file(file: &str, system_dir: fn() -> Option<PathBuf>) -> io::Result<PathBuf> {
+    if cfg!(feature = "portable") {
+        let executable = std::env::current_exe()?;
+        let directory = executable
+            .parent()
+            .ok_or_else(|| io::Error::other("не найдена папка плеера"))?;
+        return Ok(directory.join("PSLSVT-SND-Data").join(file));
+    }
+    system_dir()
+        .map(|directory| directory.join("pslsvt").join(file))
+        .ok_or_else(|| io::Error::other("не найдена системная папка для данных плеера"))
+}
+
 fn config_path() -> io::Result<PathBuf> {
-    dirs::config_dir()
-        .map(|directory| directory.join("pslsvt").join("config.json"))
-        .ok_or_else(|| io::Error::other("не найдена папка настроек"))
+    data_file("config.json", dirs::config_dir)
+}
+
+pub fn library_path() -> io::Result<PathBuf> {
+    data_file("library.db", dirs::data_dir)
 }
 
 pub fn load() -> io::Result<PlayerState> {
@@ -342,6 +357,16 @@ pub fn save(state: &PlayerState) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "portable")]
+    #[test]
+    fn portable_files_live_next_to_the_executable() -> io::Result<()> {
+        let executable = std::env::current_exe()?;
+        let data = executable.with_file_name("PSLSVT-SND-Data");
+        assert_eq!(config_path()?, data.join("config.json"));
+        assert_eq!(library_path()?, data.join("library.db"));
+        Ok(())
+    }
 
     #[test]
     fn old_config_keeps_user_settings_and_defaults_new_features() -> io::Result<()> {
