@@ -43,7 +43,8 @@ impl Player {
         .frame(
             egui::Frame::window(&ctx.global_style())
                 .fill(p.pan)
-                .stroke(Stroke::new(1.0, p.line)),
+                .stroke(Stroke::new(1.0, p.acc))
+                .corner_radius(0),
         )
         .show(ctx, |ui| {
             egui::ScrollArea::vertical()

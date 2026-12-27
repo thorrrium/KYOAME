@@ -8,7 +8,7 @@ use crate::{
     ui::theme::{Palette, glyph_font, label_font, pixel_font},
 };
 
-use super::widgets::border;
+use super::widgets::{self, border};
 
 pub(super) const GLYPHS: &[char] = &[
     'ア', 'イ', 'ウ', 'エ', 'オ', 'カ', 'キ', 'ク', 'ケ', 'コ', 'サ', 'シ', 'ス', 'セ', 'ソ', 'タ',
@@ -52,12 +52,10 @@ pub(super) fn mini(ui: &mut Ui, p: Palette, width: f32, frame: &SpectrumFrame) -
         eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Button, true, "Сейчас звучит")
     });
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, 0, p.bg);
-    border(
-        &painter,
-        rect,
-        if response.hovered() { p.acc } else { p.line },
-    );
+    widgets::paint_lcd_well(&painter, rect, p);
+    if response.hovered() {
+        border(&painter, rect, p.acc);
+    }
     let inner = rect.shrink(3.0);
     let step = inner.width() / 32.0;
     for index in 0..32 {
@@ -102,8 +100,7 @@ pub(super) fn spectrum(
 ) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, 0, p.bg);
-    border(&painter, rect, p.line);
+    widgets::paint_lcd_well(&painter, rect, p);
     let inner = rect.shrink(4.0);
     let step = inner.width() / frame.bands.len().max(1) as f32;
     let baseline = inner.bottom() - 12.0;
@@ -231,7 +228,7 @@ pub(super) fn spectrum(
             painter.hline(
                 start as f32..=(start as f32 + 3.0).min(x.max),
                 inner.center().y.round(),
-                Stroke::new(1.0, p.dim),
+                Stroke::new(1.0, p.lcd_fg.gamma_multiply(0.45)),
             );
         }
     } else if let Some(&last_frequency) = frame.frequencies.last() {
@@ -261,7 +258,7 @@ pub(super) fn spectrum(
                 Align2::CENTER_BOTTOM,
                 label,
                 pixel_font(8.0),
-                p.dim,
+                p.lcd_fg.gamma_multiply(0.72),
             );
         }
     }

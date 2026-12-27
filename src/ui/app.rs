@@ -39,7 +39,7 @@ impl Shell {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let keys = [
+        let pair_keys = [
             egui::Key::Num1,
             egui::Key::Num2,
             egui::Key::Num3,
@@ -50,9 +50,6 @@ impl Shell {
             egui::Key::Num8,
             egui::Key::Num9,
             egui::Key::Num0,
-            egui::Key::Minus,
-            egui::Key::Equals,
-            egui::Key::OpenBracket,
         ];
         ctx.input(|input| {
             for event in &input.events {
@@ -66,11 +63,14 @@ impl Shell {
                     && !modifiers.ctrl
                     && !modifiers.alt
                     && !modifiers.command
-                    && let Some(index) = keys
-                        .iter()
-                        .position(|candidate| *candidate == physical_key.unwrap_or(*key))
                 {
-                    self.palette = index;
+                    let key = physical_key.unwrap_or(*key);
+                    let light = self.palette % 2;
+                    if let Some(pair) = pair_keys.iter().position(|candidate| *candidate == key) {
+                        self.palette = pair * 2 + light;
+                    } else if matches!(key, egui::Key::Minus | egui::Key::Equals | egui::Key::OpenBracket) {
+                        self.palette ^= 1;
+                    }
                 }
             }
         });
@@ -107,17 +107,24 @@ impl eframe::App for Shell {
                     });
                     ui.add_space(10.0);
                     ui.heading("КАРКАС · СТАДИЯ 0");
-                    ui.label("Палитры: 1–9, 0, −, =, [   ·   последняя клавиша — как в образце");
+                    ui.label("Палитры: 1–9, 0 — пара тем   ·   − / = / [ — тёмная/светлая");
                     ui.horizontal_wrapped(|ui| {
-                        for (index, palette) in PALETTES.iter().enumerate() {
+                        let light = self.palette % 2;
+                        for pair in 0..PALETTES.len() / 2 {
+                            let index = pair * 2 + light;
+                            let palette = PALETTES[index];
                             let color = if self.palette == index { p.hi } else { palette.acc };
                             let label = RichText::new(palette.glyph).font(theme::label_font(18.0)).color(color);
-                            if ui.add(egui::Button::new(label).selected(self.palette == index)).on_hover_text(palette.name).clicked() {
+                            if ui.add(egui::Button::new(label).selected(self.palette == index)).on_hover_text(format!("{} · {}", palette.family, palette.variant)).clicked() {
                                 self.palette = index;
                                 ctx.request_repaint();
                             }
                         }
-                        ui.label(format!("{} · {} / 13", p.name, self.palette + 1));
+                        if ui.button(if light == 1 { "СВЕТЛАЯ" } else { "ТЁМНАЯ" }).clicked() {
+                            self.palette ^= 1;
+                            ctx.request_repaint();
+                        }
+                        ui.label(format!("{} · {} ({} / {})", p.family, p.variant, self.palette + 1, PALETTES.len()));
                     });
                     ui.horizontal_wrapped(|ui| {
                         ui.label("МАСШТАБ");

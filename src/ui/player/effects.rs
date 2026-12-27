@@ -7,7 +7,7 @@ use crate::{
     ui::theme::{self, Palette, RAIN_POOLS},
 };
 
-const UNIFORM_FLOATS: usize = 108;
+const UNIFORM_FLOATS: usize = 112;
 const ATLAS_COLUMNS: usize = 16;
 const ATLAS_CELL: usize = 18;
 
@@ -140,12 +140,18 @@ impl EffectFrame {
                 f32::from(settings.film) / 100.0,
                 0.0,
             ],
+            [
+                f32::from(palette.is_light),
+                f32::from(settings.rays),
+                f32::from(settings.creases),
+                0.0,
+            ],
         ];
         for (slot, values) in params.as_chunks_mut::<4>().0.iter_mut().zip(uniforms) {
             *slot = values;
         }
         let count = bands.len().min(64);
-        params[44..44 + count].copy_from_slice(&bands[..count]);
+        params[48..48 + count].copy_from_slice(&bands[..count]);
         Self { params }
     }
 }
@@ -198,30 +204,30 @@ fn style_shape(shape: &mut egui::Shape, palette: Palette, glow: f32, glitch: f32
         text.pos.x += (shift * glitch).round();
     }
     if glow > 0.0 {
-        let strength = if glow <= 5.0 {
-            glow / 5.0
-        } else {
-            1.0 + (glow - 5.0) / 9.0 * 1.9
-        };
-        let near = (glow * 0.24).max(0.8);
-        let far = (glow * 0.56).max(1.2);
-        let mut shapes = Vec::with_capacity(9);
-        for (radius, opacity, diagonal) in [(far, 0.055, true), (near, 0.13, false)] {
-            let directions = if diagonal {
-                [(1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0)]
+        let color = text.override_text_color.unwrap_or(text.fallback_color);
+        let prominent = text.galley.rect.height() >= 15.0
+            || color == palette.hi
+            || color == palette.acc
+            || color == palette.ac2;
+        if prominent {
+            let strength = if glow <= 5.0 {
+                glow / 5.0
             } else {
-                [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
+                1.0 + (glow - 5.0) / 9.0 * 1.9
             };
-            for (x, y) in directions {
+            let radius = (glow * 0.28).max(0.9);
+            let opacity = if palette.is_light { 0.075 } else { 0.14 };
+            let mut shapes = Vec::with_capacity(5);
+            for (x, y) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
                 let mut halo = text.clone();
                 halo.pos += egui::vec2(x, y) * radius;
                 halo.underline = egui::Stroke::NONE;
                 halo.override_text_color = Some(palette.acc.gamma_multiply(opacity * strength));
                 shapes.push(egui::Shape::Text(halo));
             }
+            shapes.push(egui::Shape::Text(text.clone()));
+            *shape = egui::Shape::Vec(shapes);
         }
-        shapes.push(egui::Shape::Text(text.clone()));
-        *shape = egui::Shape::Vec(shapes);
     }
 }
 
@@ -455,7 +461,7 @@ mod tests {
         assert_eq!(now[30], 1.0);
         assert_eq!(library[35], 0.0);
         assert_eq!(now[35], 0.34);
-        assert_eq!(now[107], 0.5);
+        assert_eq!(now[111], 0.5);
         state.background_spectrum = BackgroundSpectrum::Everywhere;
         state.library_rain = LibraryRain::Off;
         assert_eq!(frame(&state, false)[35], 0.34);

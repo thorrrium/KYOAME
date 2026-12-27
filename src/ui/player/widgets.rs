@@ -168,17 +168,146 @@ pub(super) fn button_with_height(
     } else {
         label_font(11.0)
     };
+    let (fill, text_color, stroke_color) = if selected {
+        (p.acc, p.acc_ink, p.acc)
+    } else {
+        (p.raised, p.fg, p.line)
+    };
     ui.add(
-        egui::Button::new(RichText::new(title).font(font))
+        egui::Button::new(RichText::new(title).font(font).color(text_color))
             .corner_radius(0)
-            .fill(if selected {
-                p.bg.lerp_to_gamma(p.acc, 0.19)
-            } else {
-                p.bg
-            })
-            .stroke(Stroke::new(1.0, if selected { p.acc } else { p.line }))
+            .fill(fill)
+            .stroke(Stroke::new(1.0, stroke_color))
             .min_size(vec2(0.0, height)),
     )
+}
+
+pub(super) fn toggle_switch(ui: &mut Ui, p: Palette, title: &str, value: &mut bool) -> bool {
+    let font = label_font(11.0);
+    let state_text = if *value { "ВКЛ" } else { "ВЫКЛ" };
+    let state_font = pixel_font(8.0);
+    let label_galley = ui.painter().layout_no_wrap(title.into(), font, p.fg);
+    let width = (label_galley.size().x + 56.0).ceil();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
+    let hovered = response.hovered() || response.has_focus();
+    ui.painter().rect_filled(
+        rect,
+        0,
+        if *value {
+            p.pan.lerp_to_gamma(p.acc, 0.14)
+        } else {
+            p.raised
+        },
+    );
+    border(
+        ui.painter(),
+        rect,
+        if *value || hovered { p.acc } else { p.line },
+    );
+    let badge = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(38.0, 16.0));
+    ui.painter()
+        .rect_filled(badge, 0, if *value { p.acc } else { p.bg });
+    ui.painter().text(
+        badge.center(),
+        Align2::CENTER_CENTER,
+        state_text,
+        state_font,
+        if *value { p.acc_ink } else { p.dim },
+    );
+    ui.painter().galley(
+        pos2(badge.right() + 7.0, rect.center().y - label_galley.size().y * 0.5),
+        label_galley,
+        if *value { p.hi } else { p.fg },
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, true, *value, title)
+    });
+    if response.clicked() {
+        *value = !*value;
+        true
+    } else {
+        false
+    }
+}
+
+pub(super) fn segmented<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    p: Palette,
+    options: &[(&str, T)],
+    value: &mut T,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        for &(title, option) in options {
+            if button_with_height(ui, p, title, *value == option, 24.0).clicked()
+                && *value != option
+            {
+                *value = option;
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+/// Draw an ARISETSU-G Level -1 recessed LCD well with a subtle 4px subpixel grid.
+pub(super) fn paint_lcd_well(painter: &Painter, rect: Rect, p: Palette) {
+    let clipped = painter.with_clip_rect(rect);
+    clipped.rect_filled(rect, 0, p.lcd_bg);
+    let step = 4.0;
+    let stroke = Stroke::new(1.0, p.lcd_grid.gamma_multiply(0.45));
+    let mut x = rect.left() + step;
+    while x < rect.right() {
+        clipped.vline(x, rect.y_range(), stroke);
+        x += step;
+    }
+    let mut y = rect.top() + step;
+    while y < rect.bottom() {
+        clipped.hline(rect.x_range(), y, stroke);
+        y += step;
+    }
+    // Inner recessed bevel: dark top/left shadow, subtle bottom/right rim.
+    clipped.hline(rect.x_range(), rect.top() + 1.5, Stroke::new(1.0, p.shadow_hard));
+    clipped.vline(rect.left() + 1.5, rect.y_range(), Stroke::new(1.0, p.shadow_hard));
+    clipped.hline(rect.x_range(), rect.bottom() - 1.5, Stroke::new(1.0, p.rim_light));
+    clipped.vline(rect.right() - 1.5, rect.y_range(), Stroke::new(1.0, p.rim_light));
+    border(painter, rect, p.line);
+}
+
+/// Draw a chamfered row polygon (9px diagonal cut on the top-right corner) with a left stripe.
+pub(super) fn paint_chamfered_row(painter: &Painter, rect: Rect, fill: Color32, stripe: Color32) {
+    let cut = 9.0_f32.min(rect.height() * 0.4).min(rect.width() * 0.25);
+    let points = vec![
+        rect.left_top(),
+        pos2(rect.right() - cut, rect.top()),
+        pos2(rect.right(), rect.top() + cut),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ];
+    painter.add(Shape::convex_polygon(points, fill, Stroke::NONE));
+    painter.rect_filled(Rect::from_min_size(rect.min, vec2(3.0, rect.height())), 0, stripe);
+}
+
+/// Draw vertical CJK margin glyphs (ARISETSU-G side rail accent).
+pub(super) fn paint_vertical_kanji(
+    painter: &Painter,
+    x: f32,
+    top: f32,
+    bottom: f32,
+    text: &str,
+    p: Palette,
+) {
+    let font = label_font(12.0);
+    let step = 16.0;
+    let color = p.dim.gamma_multiply(0.55);
+    for (idx, ch) in text.chars().enumerate() {
+        let y = top + idx as f32 * step;
+        if y + step > bottom {
+            break;
+        }
+        painter.text(pos2(x, y), Align2::CENTER_TOP, ch, font.clone(), color);
+    }
 }
 
 pub(super) fn icon_button(

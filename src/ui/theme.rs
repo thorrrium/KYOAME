@@ -61,9 +61,13 @@ pub fn rasterize_glyph(glyph: &str) -> [u8; covers::BYTES] {
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub name: &'static str,
+    pub family: &'static str,
+    pub variant: &'static str,
     pub glyph: &'static str,
+    pub is_light: bool,
     pub bg: Color32,
     pub pan: Color32,
+    pub raised: Color32,
     pub line: Color32,
     pub dim: Color32,
     pub fg: Color32,
@@ -71,6 +75,12 @@ pub struct Palette {
     pub acc: Color32,
     pub ac2: Color32,
     pub warn: Color32,
+    pub acc_ink: Color32,
+    pub lcd_bg: Color32,
+    pub lcd_fg: Color32,
+    pub lcd_grid: Color32,
+    pub shadow_hard: Color32,
+    pub rim_light: Color32,
     pub grain: f32,
     pub scan: f32,
 }
@@ -92,6 +102,10 @@ pub fn fonts() -> FontDefinitions {
             "plex",
             include_bytes!("../../assets/fonts/IBMPlexMono-Regular.ttf").as_slice(),
         ),
+        (
+            "cozette",
+            include_bytes!("../../assets/fonts/CozetteVector.ttf").as_slice(),
+        ),
     ] {
         fonts
             .font_data
@@ -102,16 +116,20 @@ pub fn fonts() -> FontDefinitions {
         (FontFamily::Monospace, vec!["plex", "dot"]),
         (
             FontFamily::Name("pixel".into()),
-            vec!["pixel", "dot", "plex"],
+            vec!["pixel", "cozette", "dot", "plex"],
         ),
         (FontFamily::Name("dot".into()), vec!["dot", "plex"]),
+        (
+            FontFamily::Name("glyph-cozette".into()),
+            vec!["cozette", "dot", "plex"],
+        ),
         (FontFamily::Name("glyph-dot".into()), vec!["dot", "plex"]),
         (FontFamily::Name("glyph-plex".into()), vec!["plex", "dot"]),
         (
             FontFamily::Name("glyph-pixel".into()),
-            vec!["pixel", "dot", "plex"],
+            vec!["pixel", "cozette", "dot", "plex"],
         ),
-        // This family is used to filter the future rain atlas without fallbacks.
+        // This family is used to filter the rain atlas without fallbacks.
         (FontFamily::Name("rain".into()), vec!["dot"]),
     ] {
         fonts
@@ -122,10 +140,17 @@ pub fn fonts() -> FontDefinitions {
 }
 
 impl FontChoice {
-    pub const ALL: [Self; 4] = [Self::Classic, Self::Dot, Self::Plex, Self::Pixel];
+    pub const ALL: [Self; 5] = [
+        Self::Arisetsu,
+        Self::Classic,
+        Self::Dot,
+        Self::Plex,
+        Self::Pixel,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Arisetsu => "Арисэтцу (Cozette)",
             Self::Classic => "Классический",
             Self::Dot => "DotGothic16",
             Self::Plex => "IBM Plex Mono",
@@ -138,6 +163,27 @@ pub fn interface_fonts(choice: FontChoice) -> FontDefinitions {
     let mut fonts = fonts();
     let family = match choice {
         FontChoice::Classic => return fonts,
+        FontChoice::Arisetsu => {
+            let order: Vec<String> = ["cozette", "dot", "plex"]
+                .into_iter()
+                .map(String::from)
+                .collect();
+            for alias in [
+                FontFamily::Proportional,
+                FontFamily::Monospace,
+                FontFamily::Name("dot".into()),
+            ] {
+                fonts.families.insert(alias, order.clone());
+            }
+            fonts.families.insert(
+                FontFamily::Name("pixel".into()),
+                ["pixel", "cozette", "dot", "plex"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
+            );
+            return fonts;
+        }
         FontChoice::Dot => "glyph-dot",
         FontChoice::Plex => "glyph-plex",
         FontChoice::Pixel => "glyph-pixel",
@@ -156,6 +202,7 @@ pub fn interface_fonts(choice: FontChoice) -> FontDefinitions {
 
 pub fn glyph_font(size: f32, choice: FontChoice) -> FontId {
     let family = match choice {
+        FontChoice::Arisetsu => "glyph-cozette",
         FontChoice::Classic | FontChoice::Dot => "glyph-dot",
         FontChoice::Plex => "glyph-plex",
         FontChoice::Pixel => "glyph-pixel",
@@ -173,7 +220,7 @@ pub fn pixel_font(size: f32) -> FontId {
 
 pub fn apply(ctx: &egui::Context, palette: Palette) {
     let mut style = (*ctx.global_style()).clone();
-    style.visuals = if palette.bg.r() > 128 {
+    style.visuals = if palette.is_light {
         egui::Visuals::light()
     } else {
         egui::Visuals::dark()
@@ -184,20 +231,24 @@ pub fn apply(ctx: &egui::Context, palette: Palette) {
     style.visuals.extreme_bg_color = palette.bg;
     style.visuals.faint_bg_color = palette.line;
     style.visuals.selection.bg_fill = palette.acc;
-    style.visuals.selection.stroke.color = palette.hi;
-    style.visuals.widgets.inactive.bg_fill = palette.bg;
+    style.visuals.selection.stroke.color = palette.acc_ink;
+    style.visuals.widgets.inactive.bg_fill = palette.raised;
     style.visuals.widgets.inactive.fg_stroke.color = palette.fg;
+    style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::ZERO;
     style.visuals.widgets.hovered.bg_fill = palette.line;
+    style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::ZERO;
     style.visuals.widgets.active.bg_fill = palette.acc;
+    style.visuals.widgets.active.fg_stroke.color = palette.acc_ink;
+    style.visuals.widgets.active.corner_radius = egui::CornerRadius::ZERO;
     style.visuals.warn_fg_color = palette.warn;
     style
         .text_styles
         .insert(egui::TextStyle::Body, FontId::monospace(12.0));
     style
         .text_styles
-        .insert(egui::TextStyle::Button, label_font(14.0));
+        .insert(egui::TextStyle::Button, label_font(13.0));
     style
         .text_styles
-        .insert(egui::TextStyle::Heading, label_font(24.0));
+        .insert(egui::TextStyle::Heading, label_font(22.0));
     ctx.set_global_style(style);
 }

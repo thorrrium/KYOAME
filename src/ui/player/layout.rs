@@ -11,7 +11,7 @@ use pslsvt_snd::audio::RepeatMode;
 use super::{Player, time_label};
 use crate::{
     library::{Command as LibraryCommand, covers, is_playlist},
-    persist::{BackgroundSpectrum, LibraryRain, SpectrumMode},
+    persist::{BackgroundSpectrum, DepthLevel, LibraryRain, SpectrumMode},
     ui::theme::{self, PALETTES, Palette, label_font, pixel_font},
 };
 
@@ -20,7 +20,10 @@ use super::{
     effects::EffectFrame,
     track_info::TrackInfo,
     viz,
-    widgets::{self, Icon, border, button, cover, icon_button, label, labeled_icon},
+    widgets::{
+        self, Icon, border, button, cover, icon_button, label, labeled_icon, paint_chamfered_row,
+        paint_vertical_kanji, segmented, toggle_switch,
+    },
 };
 
 const TOP: f32 = 46.0;
@@ -444,7 +447,7 @@ impl Player {
                 Key::M => self.mute(),
                 Key::L => self.favorite(),
                 _ => {
-                    if let Some(index) = [
+                    if let Some(pair) = [
                         Key::Num1,
                         Key::Num2,
                         Key::Num3,
@@ -455,14 +458,14 @@ impl Player {
                         Key::Num8,
                         Key::Num9,
                         Key::Num0,
-                        Key::Minus,
-                        Key::Equals,
-                        Key::OpenBracket,
                     ]
                     .iter()
                     .position(|candidate| *candidate == key)
                     {
-                        self.set_palette(index);
+                        let light = self.state.palette % 2;
+                        self.set_palette(pair * 2 + light);
+                    } else if matches!(key, Key::Minus | Key::Equals | Key::OpenBracket) {
+                        self.set_palette(self.state.palette ^ 1);
                     }
                 }
             }
@@ -566,7 +569,7 @@ impl Player {
             let dot = if width >= 880.0 { 14.0 } else { 9.0 };
             let clock = width >= 880.0;
             let reserved = 48.0
-                + if dots { 13.0 * (dot + 4.0) + 16.0 } else { 0.0 }
+                + if dots { 10.0 * (dot + 4.0) + 64.0 } else { 0.0 }
                 + if clock { 85.0 } else { 0.0 }
                 + if width >= 640.0 { 99.0 } else { 0.0 };
             let search_width = (ui.available_width() - reserved).clamp(80.0, 360.0);
@@ -604,12 +607,23 @@ impl Player {
                     self.layout.output = false;
                 }
                 if dots {
+                    let light = self.state.palette % 2;
+                    let polarity_text = if light == 1 { "СВЕТ" } else { "ТЁМН" };
+                    if widgets::button_with_height(ui, p, polarity_text, light == 1, 22.0)
+                        .on_hover_text("Тёмная / светлая тема · − / = / [")
+                        .clicked()
+                    {
+                        self.set_palette(self.state.palette ^ 1);
+                    }
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    for (index, palette) in PALETTES.into_iter().enumerate().rev() {
+                    for pair in (0..PALETTES.len() / 2).rev() {
+                        let index = pair * 2 + light;
+                        let palette = PALETTES[index];
                         let (rect, response) =
                             ui.allocate_exact_size(vec2(dot, dot), Sense::click());
+                        let tooltip = format!("{} · {}", palette.family, palette.variant);
                         response.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Button, true, palette.name)
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, &tooltip)
                         });
                         let swatch = rect.shrink(1.0);
                         let (background, accent) = swatch.split_left_right_at_x(swatch.center().x);
@@ -618,7 +632,7 @@ impl Player {
                         if self.state.palette == index || response.hovered() {
                             border(ui.painter(), rect.expand(1.0), p.hi);
                         }
-                        if response.on_hover_text(palette.name).clicked() {
+                        if response.on_hover_text(tooltip).clicked() {
                             self.set_palette(index);
                         }
                     }
@@ -641,17 +655,17 @@ impl Player {
                 label(ui, p, "БИБЛИОТЕКА", 11.0);
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
-                if response.hovered() || (!self.layout.now && self.layout.catalog.is_all()) {
-                    ui.painter().rect_filled(
+                let active = !self.layout.now && self.layout.catalog.is_all();
+                if response.hovered() || active {
+                    paint_chamfered_row(
+                        ui.painter(),
                         rect,
-                        0,
-                        p.pan
-                            .lerp_to_gamma(p.acc, if response.hovered() { 0.18 } else { 0.1 }),
-                    );
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(rect.min, vec2(2.0, rect.height())),
-                        0,
-                        p.acc,
+                        if active {
+                            p.acc
+                        } else {
+                            p.pan.lerp_to_gamma(p.acc, 0.18)
+                        },
+                        if active { p.hi } else { p.acc },
                     );
                 }
                 ui.painter().text(
@@ -659,7 +673,7 @@ impl Player {
                     Align2::LEFT_TOP,
                     "Все треки",
                     FontId::monospace(12.0),
-                    p.hi,
+                    if active { p.acc_ink } else { p.hi },
                 );
                 ui.painter().text(
                     rect.min + vec2(10.0, 25.0),
@@ -669,7 +683,11 @@ impl Player {
                         self.catalog.tracks.len().max(self.state.queue.len())
                     ),
                     label_font(10.0),
-                    p.dim,
+                    if active {
+                        p.acc_ink.gamma_multiply(0.85)
+                    } else {
+                        p.dim
+                    },
                 );
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Button, true, "Все треки")
@@ -726,6 +744,19 @@ impl Player {
         };
         ui.label(RichText::new(face).font(label_font(15.0)).color(p.ac2));
         label(ui, p, status, 10.0);
+        // Subtle vertical kanji rail along the sidebar bottom-right margin.
+        let side_rect = ui.max_rect();
+        if side_rect.width() >= 180.0 {
+            let kanji = format!("蟻雪{}", p.glyph);
+            paint_vertical_kanji(
+                ui.painter(),
+                side_rect.right() - 10.0,
+                side_rect.top() + 34.0,
+                (ui.cursor().top() - 12.0).max(side_rect.top() + 34.0),
+                &kanji,
+                p,
+            );
+        }
     }
 
     fn import_hint(&mut self) {
@@ -775,8 +806,13 @@ impl Player {
                     [p.acc.r(), p.acc.g(), p.acc.b()],
                     [p.hi.r(), p.hi.g(), p.hi.b()],
                 ];
+                let xerox = (p.is_light && style.xerox_light).then_some((
+                    [p.pan.r(), p.pan.g(), p.pan.b()],
+                    [p.fg.r(), p.fg.g(), p.fg.b()],
+                    [p.acc.r(), p.acc.g(), p.acc.b()],
+                ));
                 (
-                    covers::dither(source, style, ramp, cover.color, None),
+                    covers::dither(source, style, ramp, cover.color, xerox),
                     egui::TextureOptions::NEAREST,
                 )
             } else {
@@ -994,7 +1030,9 @@ impl Player {
                     }
                 });
                 ui.add_space(12.0);
-                panel(p, 16, 16).show(ui, |ui| {
+                panel(p, 16, 16)
+                    .shadow(depth_shadow(p, self.state.appearance.depth, false))
+                    .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let width = ui.available_width();
                     let track = self.state.queue.get(self.state.track);
@@ -1453,6 +1491,7 @@ impl Player {
                         self.state.panels = crate::persist::Panels::default();
                         self.state.appearance.interface_font =
                             crate::persist::FontChoice::default();
+                        self.state.appearance.depth = DepthLevel::default();
                         self.state.appearance.taskbar_widget = false;
                         self.state.appearance.widget_position = None;
                         self.dirty = true;
@@ -1463,14 +1502,25 @@ impl Player {
                         "Шрифт интерфейса",
                         &mut self.state.appearance.interface_font,
                     );
+                    label(ui, p, "Глубина и объём панелей", 12.0);
+                    self.dirty |= segmented(
+                        ui,
+                        p,
+                        &[
+                            ("Плоско", DepthLevel::Flat),
+                            ("Средне", DepthLevel::Medium),
+                            ("Скульптура", DepthLevel::Deep),
+                        ],
+                        &mut self.state.appearance.depth,
+                    );
                     #[cfg(windows)]
                     {
-                        self.dirty |= ui
-                            .checkbox(
-                                &mut self.state.appearance.taskbar_widget,
-                                "Виджет у панели задач",
-                            )
-                            .changed();
+                        self.dirty |= toggle_switch(
+                            ui,
+                            p,
+                            "Виджет у панели задач",
+                            &mut self.state.appearance.taskbar_widget,
+                        );
                     }
                     label(ui, p, "Масштаб интерфейса", 12.0);
                     ui.horizontal(|ui| {
@@ -1508,15 +1558,16 @@ impl Player {
                         });
                     self.dirty |= current != self.state.background_spectrum;
                     label(ui, p, "ДОЖДЬ В БИБЛИОТЕКЕ", 12.0);
-                    for (title, mode) in [
-                        ("Спокойный", LibraryRain::Quiet),
-                        ("Полный", LibraryRain::Full),
-                        ("Выкл", LibraryRain::Off),
-                    ] {
-                        self.dirty |= ui
-                            .radio_value(&mut self.state.library_rain, mode, title)
-                            .changed();
-                    }
+                    self.dirty |= segmented(
+                        ui,
+                        p,
+                        &[
+                            ("Спокойный", LibraryRain::Quiet),
+                            ("Полный", LibraryRain::Full),
+                            ("Выкл", LibraryRain::Off),
+                        ],
+                        &mut self.state.library_rain,
+                    );
                 });
                 #[cfg(feature = "portable")]
                 settings_section(ui, p, "ЛИЦЕНЗИИ ШРИФТОВ", false, |ui| {
@@ -1532,6 +1583,10 @@ impl Player {
                         (
                             "Silkscreen",
                             include_str!("../../../assets/fonts/Silkscreen-OFL.txt"),
+                        ),
+                        (
+                            "Cozette (MIT)",
+                            include_str!("../../../assets/fonts/Cozette-MIT.txt"),
                         ),
                     ] {
                         egui::CollapsingHeader::new(name).show(ui, |ui| ui.label(license));
@@ -1658,7 +1713,9 @@ impl Player {
             .interactable(false)
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -BAR - 22.0))
             .show(ctx, |ui| {
-                panel(p, 14, 10).show(ui, |ui| {
+                panel(p, 14, 10)
+                    .shadow(depth_shadow(p, self.state.appearance.depth, true))
+                    .show(ui, |ui| {
                     let width = 220.0_f32.min((screen.width() - 36.0).max(1.0));
                     let volume = self.state.volume;
                     let caption = if self.layout.mute_restore.is_some() {
@@ -1692,6 +1749,7 @@ impl Player {
             egui::Frame::NONE
                 .fill(p.pan)
                 .stroke(Stroke::new(1.0, p.acc))
+                .shadow(depth_shadow(p, self.state.appearance.depth, true))
                 .inner_margin(12)
                 .show(ui, |ui| {
                     let width = (screen.width() - 70.0).min(274.0);
@@ -1831,6 +1889,24 @@ pub(super) fn settings_section(
 
 pub(super) fn reset_button(ui: &mut Ui, p: Palette) -> bool {
     button(ui, p, "По умолчанию", false).clicked()
+}
+
+fn depth_shadow(p: Palette, depth: DepthLevel, elevated: bool) -> egui::Shadow {
+    match depth {
+        DepthLevel::Flat => egui::Shadow::NONE,
+        DepthLevel::Medium => egui::Shadow {
+            offset: if elevated { [3, 3] } else { [2, 2] },
+            blur: 0,
+            spread: 0,
+            color: p.shadow_hard.gamma_multiply(0.75),
+        },
+        DepthLevel::Deep => egui::Shadow {
+            offset: if elevated { [6, 6] } else { [4, 4] },
+            blur: if elevated { 14 } else { 8 },
+            spread: 0,
+            color: p.shadow_hard.gamma_multiply(0.82),
+        },
+    }
 }
 
 fn panel(p: Palette, x: i8, y: i8) -> egui::Frame {

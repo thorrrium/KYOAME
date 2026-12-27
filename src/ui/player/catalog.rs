@@ -903,17 +903,18 @@ impl Player {
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title.as_ref()));
         if current || selected || response.hovered() {
-            ui.painter().rect_filled(
+            widgets::paint_chamfered_row(
+                ui.painter(),
                 rect,
-                0.0,
                 p.pan.lerp_to_gamma(
                     p.acc,
                     if selected || response.hovered() {
-                        0.24
+                        0.22
                     } else {
-                        0.13
+                        0.12
                     },
                 ),
+                if current { p.acc } else { p.ac2 },
             );
         }
         let mut favorite_click = false;
@@ -1099,8 +1100,12 @@ impl Player {
                         let current = index == self.state.track;
                         let hover = response.dnd_hover_payload::<usize>().is_some();
                         if current || hover || response.hovered() {
-                            ui.painter()
-                                .rect_filled(rect, 0.0, p.pan.lerp_to_gamma(p.acc, 0.19));
+                            widgets::paint_chamfered_row(
+                                ui.painter(),
+                                rect,
+                                p.pan.lerp_to_gamma(p.acc, 0.19),
+                                if current { p.acc } else { p.ac2 },
+                            );
                         }
                         let title = self.display_title(path);
                         response.widget_info(|| {

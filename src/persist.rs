@@ -36,10 +36,19 @@ pub struct PlayerState {
 #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub enum FontChoice {
     #[default]
+    Arisetsu,
     Classic,
     Dot,
     Plex,
     Pixel,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum DepthLevel {
+    Flat,
+    Medium,
+    #[default]
+    Deep,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -68,6 +77,7 @@ pub struct CoverStyle {
     pub tones: u8,
     pub resolution: u16,
     pub use_art_color: bool,
+    pub xerox_light: bool,
 }
 
 impl Default for CoverStyle {
@@ -78,6 +88,7 @@ impl Default for CoverStyle {
             tones: 5,
             resolution: 320,
             use_art_color: false,
+            xerox_light: true,
         }
     }
 }
@@ -86,6 +97,7 @@ impl Default for CoverStyle {
 #[serde(default)]
 pub struct Appearance {
     pub interface_font: FontChoice,
+    pub depth: DepthLevel,
     pub glyphs: GlyphStyle,
     pub cover: CoverStyle,
     pub fog: u8,
@@ -96,7 +108,8 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
-            interface_font: FontChoice::Classic,
+            interface_font: FontChoice::Arisetsu,
+            depth: DepthLevel::Deep,
             glyphs: GlyphStyle::default(),
             cover: CoverStyle::default(),
             fog: 65,
@@ -161,6 +174,8 @@ pub struct Optics {
     pub grain: bool,
     pub vignette: bool,
     pub retrace: bool,
+    pub rays: bool,
+    pub creases: bool,
     pub film: u8,
     pub bands: u8,
     pub fps: u8,
@@ -188,6 +203,8 @@ impl Default for Optics {
             grain: true,
             vignette: true,
             retrace: true,
+            rays: true,
+            creases: true,
             film: 1,
             bands: spectrum.bands,
             fps: spectrum.fps,
@@ -325,6 +342,9 @@ pub fn load() -> io::Result<PlayerState> {
 
 fn decode(data: &[u8]) -> io::Result<PlayerState> {
     let mut state: PlayerState = serde_json::from_slice(data)?;
+    if state.palette >= 20 {
+        state.palette = 0;
+    }
     state.track = state.track.min(state.queue.len().saturating_sub(1));
     if state.queue_start >= state.queue.len() {
         state.queue_start = 0;
@@ -444,6 +464,10 @@ mod tests {
         assert_eq!(state.volume, 0.42);
         assert_eq!(state.repeat, RepeatMode::Off);
         assert_eq!(state.optics.bands, 40);
+        assert!(state.optics.rays);
+        assert!(state.optics.creases);
+        assert!(state.appearance.cover.xerox_light);
+        assert_eq!(state.appearance.depth, DepthLevel::Deep);
         Ok(())
     }
 

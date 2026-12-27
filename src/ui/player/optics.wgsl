@@ -1,4 +1,4 @@
-@group(0) @binding(0) var<uniform> data: array<vec4<f32>, 27>;
+@group(0) @binding(0) var<uniform> data: array<vec4<f32>, 28>;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 
 struct Vertex {
@@ -85,7 +85,7 @@ fn spectrum(color: vec3<f32>, pixel: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
     }
     let x = uv.x * f32(count);
     let index = min(u32(x), count - 1u);
-    let level = data[11u + index / 4u][index % 4u];
+    let level = data[12u + index / 4u][index % 4u];
     let cell = floor(y / 18.0);
     let cells = round(level * max(1.0, floor(depth / 18.0)));
     if cell >= cells {
@@ -131,15 +131,53 @@ fn focus_fog(uv: vec2<f32>) -> vec3<f32> {
         + data[3].rgb * drift * vignette * data[7].y * (0.27 + 0.19 * bass);
 }
 
+fn light_rays(uv: vec2<f32>, time: f32) -> f32 {
+    let origin = vec2(0.76, -0.18);
+    let delta = uv - origin;
+    let angle = atan2(delta.y, delta.x);
+    let dist = length(delta);
+    let wave = 0.5 + 0.5 * sin(angle * 11.0 + time * 0.22);
+    let wave2 = 0.5 + 0.5 * sin(angle * 5.0 - time * 0.11);
+    let beam = pow(wave * 0.65 + wave2 * 0.35, 2.6);
+    let falloff = (1.0 - smoothstep(0.10, 1.15, dist)) * (1.0 - smoothstep(0.0, 0.92, uv.y));
+    return beam * falloff * 0.13;
+}
+
+fn paper_creases(color: vec3<f32>, uv: vec2<f32>, pixel: vec2<f32>) -> vec3<f32> {
+    var out = color;
+    let vx = abs(pixel.x - data[0].x * 0.50);
+    let vx2 = abs(pixel.x - data[0].x * 0.22);
+    let hy = abs(pixel.y - data[0].y * 0.44);
+    let fold_v = exp(-vx * 0.28) * 0.085;
+    let fold_v2 = exp(-vx2 * 0.36) * 0.045;
+    let fold_h = exp(-hy * 0.26) * 0.075;
+    let ridge_v = select(0.0, 0.055, pixel.x > data[0].x * 0.50 && vx < 1.5);
+    let ridge_h = select(0.0, 0.050, pixel.y > data[0].y * 0.44 && hy < 1.5);
+    let shade = (fold_v + fold_v2 + fold_h);
+    out = out * (1.0 - shade) + vec3(ridge_v + ridge_h);
+    let edge = smoothstep(0.45, 1.05, length((uv - 0.5) * 1.65));
+    return out * (1.0 - edge * 0.065);
+}
+
 @fragment
 fn background(input: Vertex) -> @location(0) vec4<f32> {
     if data[7].x < 0.0 {
         return vec4(focus_fog(input.uv), 1.0);
     }
     let pixel = input.uv * data[0].xy;
+    let is_light = data[11].x > 0.5;
+    let rays_on = data[11].y > 0.5;
+    let creases_on = data[11].z > 0.5;
     var color = data[1].rgb;
+    if !is_light && rays_on {
+        color = color + data[3].rgb * light_rays(input.uv, data[0].w);
+    }
     if data[7].x > 0.5 {
-        color = mix(color, data[2].rgb, grid(pixel, input.uv));
+        let grid_alpha = select(1.0, 0.55, is_light);
+        color = mix(color, data[2].rgb, grid(pixel, input.uv) * grid_alpha);
+    }
+    if is_light && creases_on {
+        color = paper_creases(color, input.uv, pixel);
     }
     if data[7].z > 0.0 {
         color = rain(color, pixel, input.uv);
@@ -169,7 +207,8 @@ fn overlay(input: Vertex) -> @location(0) vec4<f32> {
     }
     if data[10].x > 0.5 {
         let radius = length((input.uv - 0.5) * 2.0);
-        result = over(result, noir, 0.40 * smoothstep(0.55, 1.25, radius));
+        let vig_strength = select(0.40, 0.16, data[11].x > 0.5);
+        result = over(result, noir, vig_strength * smoothstep(0.55, 1.25, radius));
     }
     if data[10].y > 0.5 {
         let y = fract(time / 13.0) * 1.45 - 0.20;

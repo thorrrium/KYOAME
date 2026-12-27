@@ -10,7 +10,7 @@ use crate::{
 use super::{
     Player,
     layout::{reset_button, settings_section},
-    widgets::label,
+    widgets::{label, segmented, toggle_switch},
 };
 
 impl Player {
@@ -19,7 +19,7 @@ impl Player {
         let appearance = &mut self.state.appearance;
         let previous_spectrum = optics.spectrum();
         let defaults = Optics::default();
-        settings_section(ui, p, "ЭЛТ", false, |ui| {
+        settings_section(ui, p, "ЭЛТ И НОСИТЕЛЬ", false, |ui| {
             if reset_button(ui, p) {
                 *optics = Optics {
                     glow: defaults.glow,
@@ -29,18 +29,22 @@ impl Player {
                     film: defaults.film,
                     vignette: defaults.vignette,
                     retrace: defaults.retrace,
+                    rays: defaults.rays,
+                    creases: defaults.creases,
                     ..*optics
                 };
                 self.dirty = true;
             }
-            self.dirty |= ui.checkbox(&mut optics.glitch, "Глитчи").changed();
             ui.horizontal_wrapped(|ui| {
-                self.dirty |= ui.checkbox(&mut optics.grain, "Зерно").changed();
-                self.dirty |= ui.checkbox(&mut optics.vignette, "Виньетка").changed();
-                self.dirty |= ui
-                    .checkbox(&mut optics.retrace, "Полоса развёртки")
-                    .changed();
+                ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+                self.dirty |= toggle_switch(ui, p, "Глитчи", &mut optics.glitch);
+                self.dirty |= toggle_switch(ui, p, "Зерно", &mut optics.grain);
+                self.dirty |= toggle_switch(ui, p, "Виньетка", &mut optics.vignette);
+                self.dirty |= toggle_switch(ui, p, "Развёртка", &mut optics.retrace);
+                self.dirty |= toggle_switch(ui, p, "Лучи (ЭЛТ)", &mut optics.rays);
+                self.dirty |= toggle_switch(ui, p, "Складки (бумага)", &mut optics.creases);
             });
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 self.dirty |= fader(ui, p, "СВЕЧЕНИЕ", &mut optics.glow, 0.0..=14.0, "", 0.5);
                 self.dirty |= fader(ui, p, "СКАН-ЛИНИИ", &mut optics.scan, 0.0..=2.0, "", 0.05);
@@ -62,8 +66,9 @@ impl Player {
                 self.dirty = true;
             }
             ui.horizontal_wrapped(|ui| {
-                self.dirty |= ui.checkbox(&mut optics.grid, "Реперная сетка").changed();
-                self.dirty |= ui.checkbox(&mut optics.rain, "Дождь символов").changed();
+                ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+                self.dirty |= toggle_switch(ui, p, "Реперная сетка", &mut optics.grid);
+                self.dirty |= toggle_switch(ui, p, "Дождь символов", &mut optics.rain);
             });
             let choice = [
                 ("Смешанный", RainSet::Mixed),
@@ -209,30 +214,26 @@ impl Player {
                 appearance.fog = Appearance::default().fog;
                 self.dirty = true;
             }
-            self.dirty |= ui
-                .checkbox(&mut appearance.cover.enabled, "Дизеринг фото")
-                .changed();
+            self.dirty |= toggle_switch(ui, p, "Дизеринг фото", &mut appearance.cover.enabled);
             ui.add_enabled_ui(appearance.cover.enabled, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for matrix in [4, 8] {
-                        self.dirty |= ui
-                            .radio_value(
-                                &mut appearance.cover.matrix,
-                                matrix,
-                                format!("{matrix}×{matrix}"),
-                            )
-                            .changed();
-                    }
-                    for tones in [3, 5] {
-                        self.dirty |= ui
-                            .radio_value(
-                                &mut appearance.cover.tones,
-                                tones,
-                                format!("{tones} тонов"),
-                            )
-                            .changed();
-                    }
-                });
+                self.dirty |= toggle_switch(
+                    ui,
+                    p,
+                    "Ксерокс-порог (светлые темы)",
+                    &mut appearance.cover.xerox_light,
+                );
+                self.dirty |= segmented(
+                    ui,
+                    p,
+                    &[("4×4", 4), ("8×8", 8)],
+                    &mut appearance.cover.matrix,
+                );
+                self.dirty |= segmented(
+                    ui,
+                    p,
+                    &[("3 тона", 3), ("5 тонов", 5)],
+                    &mut appearance.cover.tones,
+                );
                 self.dirty |= ui
                     .add(
                         egui::Slider::new(&mut appearance.cover.resolution, 48..=480)
@@ -241,9 +242,12 @@ impl Player {
                             .suffix(" px"),
                     )
                     .changed();
-                self.dirty |= ui
-                    .checkbox(&mut appearance.cover.use_art_color, "Цвета обложки")
-                    .changed();
+                self.dirty |= toggle_switch(
+                    ui,
+                    p,
+                    "Цвета обложки",
+                    &mut appearance.cover.use_art_color,
+                );
             });
             self.dirty |= ui
                 .add(
