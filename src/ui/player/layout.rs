@@ -769,14 +769,21 @@ impl Player {
         if cover.appearance != Some(key)
             && let Some(source) = &cover.source
         {
-            let (image, filter) = if style.enabled {
+            let (raw, filter) = if style.enabled {
+                let ramp = [
+                    [p.bg.r(), p.bg.g(), p.bg.b()],
+                    [p.acc.r(), p.acc.g(), p.acc.b()],
+                    [p.hi.r(), p.hi.g(), p.hi.b()],
+                ];
                 (
-                    covers::dither(source, style, p, cover.color),
+                    covers::dither(source, style, ramp, cover.color, None),
                     egui::TextureOptions::NEAREST,
                 )
             } else {
                 (source.clone(), egui::TextureOptions::LINEAR)
             };
+            let image =
+                egui::ColorImage::from_rgba_unmultiplied([raw.width, raw.height], &raw.rgba);
             if let Some(texture) = &mut cover.texture {
                 texture.set(image, filter);
             } else {
@@ -837,7 +844,11 @@ impl Player {
 
     fn focus_page(&mut self, ui: &mut Ui, mut p: Palette, screen: Rect) {
         let ctx = ui.ctx().clone();
-        let target = self.layout.embedded_cover.color.unwrap_or(p.acc);
+        let target = self
+            .layout
+            .embedded_cover
+            .color
+            .map_or(p.acc, |[r, g, b]| egui::Color32::from_rgb(r, g, b));
         let seconds = ctx.input(|input| input.stable_dt).min(0.1);
         let color = self
             .layout

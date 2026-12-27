@@ -2,17 +2,7 @@ use std::{collections::BTreeSet, fmt::Write};
 
 use eframe::egui::{self, FontFamily, FontId};
 
-use crate::ui::theme;
-
-pub const RAIN_POOLS: [(&str, &str); 4] = [
-    ("kana", "アイウエオカキクケコサシスセソタチツテトナニヌネノ"),
-    (
-        "kanji",
-        "信号残響蛍光受信待機周波数増幅同調覚書設計図降雨時刻活字明夜光記",
-    ),
-    ("lat", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"),
-    ("ext", "äöüß§/·:"),
-];
+use crate::ui::theme::{self, RAIN_POOLS};
 
 fn describe(chars: &BTreeSet<char>) -> String {
     if chars.is_empty() {

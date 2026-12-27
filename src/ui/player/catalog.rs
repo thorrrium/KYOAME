@@ -4,9 +4,7 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
 };
 
-use eframe::egui::{
-    self, Align2, ColorImage, Id, Rect, RichText, Sense, Stroke, TextureHandle, Ui, pos2, vec2,
-};
+use eframe::egui::{self, Align2, Id, Rect, RichText, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
 
 use super::{Layout, Player, entered_path, horizontal_line, panel, time_label};
 use crate::{
@@ -66,11 +64,11 @@ pub(super) struct CatalogUi {
 #[derive(Default)]
 pub(super) struct EmbeddedCover {
     pub(super) requested: Option<PathBuf>,
-    pub(super) pending: Option<ColorImage>,
+    pub(super) pending: Option<crate::library::covers::RgbaImage>,
     pub(super) texture: Option<TextureHandle>,
-    pub(super) source: Option<ColorImage>,
+    pub(super) source: Option<crate::library::covers::RgbaImage>,
     pub(super) appearance: Option<(crate::persist::CoverStyle, usize)>,
-    pub(super) color: Option<egui::Color32>,
+    pub(super) color: Option<[u8; 3]>,
 }
 
 enum Dialog {
@@ -154,7 +152,7 @@ impl Layout {
     pub(in crate::ui::player) fn receive_cover(
         &mut self,
         path: PathBuf,
-        image: Option<ColorImage>,
+        image: Option<crate::library::covers::RgbaImage>,
     ) {
         if self.embedded_cover.requested.as_ref() == Some(&path) {
             self.embedded_cover.pending = image;

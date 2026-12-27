@@ -4,8 +4,7 @@ use eframe::{egui, egui_wgpu, wgpu};
 
 use crate::{
     persist::{BackgroundSpectrum, LibraryRain, PlayerState, RainSet, SpectrumMode},
-    spikes::fonts::RAIN_POOLS,
-    ui::theme::{self, Palette},
+    ui::theme::{self, Palette, RAIN_POOLS},
 };
 
 const UNIFORM_FLOATS: usize = 108;

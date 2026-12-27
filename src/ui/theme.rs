@@ -1,6 +1,62 @@
-use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId};
+use std::cell::RefCell;
 
-use crate::persist::FontChoice;
+use eframe::egui::{
+    self, Color32, FontData, FontDefinitions, FontFamily, FontId,
+    epaint::text::{Fonts, TextOptions},
+};
+
+use crate::{library::covers, persist::FontChoice};
+
+pub const RAIN_POOLS: [(&str, &str); 4] = [
+    ("kana", "アイウエオカキクケコサシスセソタチツテトナニヌネノ"),
+    (
+        "kanji",
+        "信号残響蛍光受信待機周波数増幅同調覚書設計図降雨時刻活字明夜光記",
+    ),
+    ("lat", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"),
+    ("ext", "äöüß§/·:"),
+];
+
+thread_local! {
+    static COVER_FONTS: RefCell<Fonts> = RefCell::new(Fonts::new(TextOptions::default(), fonts()));
+}
+
+pub fn rasterize_glyph(glyph: &str) -> [u8; covers::BYTES] {
+    COVER_FONTS.with_borrow_mut(|fonts| {
+        fonts.begin_pass(TextOptions::default(), Default::default());
+        let font = label_font(48.0);
+        let glyph = if glyph.chars().all(|ch| fonts.has_glyph(&font, ch)) {
+            glyph
+        } else {
+            "無"
+        };
+        let galley =
+            fonts
+                .with_pixels_per_point(1.0)
+                .layout_no_wrap(glyph.into(), font, Color32::WHITE);
+        let atlas = fonts.texture_atlas().image();
+        let mut bitmap = [0; covers::BYTES];
+        for glyph in galley.rows.iter().flat_map(|row| row.glyphs.iter()) {
+            let [left, top] = glyph.uv_rect.min.map(usize::from);
+            let [right, bottom] = glyph.uv_rect.max.map(usize::from);
+            let width = (right - left).min(covers::SIDE);
+            let height = (bottom - top).min(covers::SIDE);
+            for sy in 0..height {
+                for sx in 0..width {
+                    let x = (covers::SIDE - width) / 2 + sx;
+                    let y = (covers::SIDE - height) / 2 + sy;
+                    let alpha =
+                        f32::from(atlas.pixels[(top + sy) * atlas.size[0] + left + sx].a()) / 255.0;
+                    if alpha > covers::bayer(x % 8, y % 8) * 0.6 {
+                        let index = y * covers::SIDE + x;
+                        bitmap[index / 8] |= 1 << (index % 8);
+                    }
+                }
+            }
+        }
+        bitmap
+    })
+}
 
 #[derive(Clone, Copy)]
 pub struct Palette {

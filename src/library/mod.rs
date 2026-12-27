@@ -175,7 +175,7 @@ pub enum Event {
     FavoriteChanged(PathBuf, bool),
     Playlists(Vec<Playlist>),
     Recent(PathBuf),
-    Cover(PathBuf, Option<eframe::egui::ColorImage>),
+    Cover(PathBuf, Option<covers::RgbaImage>),
     Notice(String),
     Error(String),
 }
