@@ -598,7 +598,7 @@ const KYOAME_MARK: [[u8; 16]; 17] = [
     [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],
 ];
 
-/// Paint the KYŌAME 16×17 pixel-matrix emblem adapting smoothly to the active palette.
+/// Paint the transparent monochrome KYŌAME 16×17 pixel-matrix emblem with left-to-right alpha fade.
 pub(in crate::ui) fn paint_kyoame_mark(painter: &Painter, rect: Rect, p: Palette) {
     let cell = (rect.width() / 16.0).min(rect.height() / 17.0);
     if cell <= 0.0 {
@@ -611,25 +611,19 @@ pub(in crate::ui) fn paint_kyoame_mark(painter: &Painter, rect: Rect, p: Palette
             if v == 0 {
                 continue;
             }
-            let (sz, color) = if v == 2 {
-                let col = if c <= 9 {
-                    p.hi
-                } else if c <= 11 {
-                    p.hi.lerp_to_gamma(p.acc, 0.55)
-                } else {
-                    p.acc
-                };
-                ((cell * 0.84).max(1.0), col)
+            let t = c as f32 / 15.0;
+            let base_alpha = 0.96 - t * 0.48;
+            let (sz, alpha) = if v == 2 {
+                ((cell * 0.84).max(1.0), base_alpha)
             } else {
-                let col = if (r + c).is_multiple_of(2) {
-                    p.ac2
-                } else {
-                    p.acc
-                };
-                ((cell * 0.60).max(1.0), col)
+                ((cell * 0.60).max(1.0), base_alpha * 0.62)
             };
             let center = pos2(ox + (c as f32 + 0.5) * cell, oy + (r as f32 + 0.5) * cell);
-            painter.rect_filled(Rect::from_center_size(center, vec2(sz, sz)), 0.0, color);
+            painter.rect_filled(
+                Rect::from_center_size(center, vec2(sz, sz)),
+                0.0,
+                p.hi.gamma_multiply(alpha),
+            );
         }
     }
 }
