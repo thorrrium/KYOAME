@@ -72,7 +72,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .chain(args)
         .map(std::path::PathBuf::from)
         .collect();
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/pslsvt-snd.png"))?;
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/kyoame.png"))?;
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_icon(icon)
@@ -87,7 +87,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     };
     eframe::run_native(
-        "PSLSVT // SND",
+        "KYŌAME",
         options,
         Box::new(move |cc| {
             if shell {

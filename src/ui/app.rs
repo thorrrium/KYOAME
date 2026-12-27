@@ -102,8 +102,19 @@ impl eframe::App for Shell {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("PSLSVT//SND").font(FontId::new(18.0, FontFamily::Name("pixel".into()))).color(p.hi));
-                        ui.label(RichText::new("無 · ПОСЛЕСВЕТ // ЗВУК").font(theme::label_font(18.0)).color(p.dim));
+                        let (mark_rect, _) =
+                            ui.allocate_exact_size(vec2(24.0, 25.0), egui::Sense::hover());
+                        super::player::paint_kyoame_mark(ui.painter(), mark_rect, p);
+                        ui.label(
+                            RichText::new("KYOAME")
+                                .font(FontId::new(18.0, FontFamily::Name("pixel".into())))
+                                .color(p.hi),
+                        );
+                        ui.label(
+                            RichText::new("響雨 · Кёамэ · キョウアメ")
+                                .font(theme::label_font(18.0))
+                                .color(p.dim),
+                        );
                     });
                     ui.add_space(10.0);
                     ui.heading("КАРКАС · СТАДИЯ 0");
@@ -159,7 +170,7 @@ impl eframe::App for Shell {
                     ui.separator();
                     ui.heading("ШРИФТЫ");
                     ui.label(RichText::new("АБВГДЕЁ · абвгдеё · 日本語 · 初音ミク · 信号残響").font(theme::label_font(20.0)));
-                    ui.label(RichText::new("PSLSVT 0123456789").font(FontId::new(14.0, FontFamily::Name("pixel".into()))));
+                    ui.label(RichText::new("KYOAME 0123456789").font(FontId::new(14.0, FontFamily::Name("pixel".into()))));
                     ui.label("IBM Plex Mono · Основной текст · (´･ω･`) · 62 %");
                     ui.colored_label(p.dim, "Воспроизведение, очередь, эквалайзер и эффекты появятся на следующих стадиях.");
                     ui.label(format!("Палитра: зерно {:.2} · скан {:.2} (эффекты пока выключены)", p.grain, p.scan));

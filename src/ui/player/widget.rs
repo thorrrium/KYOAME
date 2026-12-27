@@ -82,7 +82,7 @@ impl Player {
             })
         });
         let mut builder = ViewportBuilder::default()
-            .with_title("PSLSVT // SND · Виджет")
+            .with_title("KYŌAME · Виджет")
             .with_inner_size([WIDTH, HEIGHT])
             .with_decorations(false)
             .with_resizable(false)

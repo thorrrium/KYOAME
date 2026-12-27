@@ -20,7 +20,7 @@ impl Media {
         };
         let mut controls = MediaControls::new(PlatformConfig {
             dbus_name: "pslsvt_snd",
-            display_name: "PSLSVT // SND",
+            display_name: "KYŌAME",
             hwnd: Some(handle.hwnd.get() as *mut std::ffi::c_void),
         })
         .map_err(|error| error.to_string())?;

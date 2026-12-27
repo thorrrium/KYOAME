@@ -31,7 +31,7 @@ impl Effects {
         let shader = state
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("PSLSVT optics"),
+                label: Some("KYŌAME optics"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("optics.wgsl").into()),
             });
         Self {

@@ -26,6 +26,8 @@ mod viz;
 mod widget;
 mod widgets;
 
+pub(in crate::ui) use widgets::paint_kyoame_mark;
+
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 const DEVICE_INTERVAL: Duration = Duration::from_secs(2);
 const LOST_TOAST: &str = "ПЛЕЕР · УСТРОЙСТВО ПРОПАЛО";

@@ -578,6 +578,135 @@ pub(super) fn pointer_ratio(response: &Response) -> Option<f64> {
     ))
 }
 
+const KYOAME_MARK: [[u8; 16]; 17] = [
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 2, 2, 2, 0, 1, 0, 1, 0, 0, 0],
+    [0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 1, 0, 1, 0, 0],
+    [0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 1, 0],
+    [0, 0, 2, 2, 2, 0, 0, 0, 0, 0, 0, 2, 2, 1, 0, 0],
+    [0, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 1, 0],
+    [0, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+    [2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0],
+    [2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 0, 0],
+    [2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1],
+    [0, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 0],
+    [0, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 0, 1],
+    [0, 0, 2, 2, 2, 0, 0, 0, 0, 0, 2, 2, 0, 1, 0, 0],
+    [0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 0, 2, 2, 0, 1, 0],
+    [0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 0, 0, 1, 0, 0],
+    [0, 0, 0, 0, 0, 0, 2, 2, 2, 1, 0, 1, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+];
+
+/// Paint the KYŌAME 16×17 pixel-matrix emblem adapting smoothly to the active palette.
+pub(in crate::ui) fn paint_kyoame_mark(painter: &Painter, rect: Rect, p: Palette) {
+    let cell = (rect.width() / 16.0).min(rect.height() / 17.0);
+    if cell <= 0.0 {
+        return;
+    }
+    let ox = rect.center().x - cell * 8.0;
+    let oy = rect.center().y - cell * 8.5;
+    for (r, row) in KYOAME_MARK.iter().enumerate() {
+        for (c, &v) in row.iter().enumerate() {
+            if v == 0 {
+                continue;
+            }
+            let (sz, color) = if v == 2 {
+                let col = if c <= 9 {
+                    p.hi
+                } else if c <= 11 {
+                    p.hi.lerp_to_gamma(p.acc, 0.55)
+                } else {
+                    p.acc
+                };
+                ((cell * 0.84).max(1.0), col)
+            } else {
+                let col = if (r + c).is_multiple_of(2) {
+                    p.ac2
+                } else {
+                    p.acc
+                };
+                ((cell * 0.60).max(1.0), col)
+            };
+            let center = pos2(ox + (c as f32 + 0.5) * cell, oy + (r as f32 + 0.5) * cell);
+            painter.rect_filled(Rect::from_center_size(center, vec2(sz, sz)), 0.0, color);
+        }
+    }
+}
+
+/// ARISETSU editorial KYŌAME lockup: pixel emblem + KYŌAME with custom accent macron + 響雨 / キョウアメ.
+pub(super) fn kyoame_brand(ui: &mut Ui, p: Palette, wide: bool, compact: bool) {
+    let fs = crate::ui::theme::font_scale().clamp(1.0, 1.2);
+    let mark_w = (22.0 * fs).round();
+    let mark_h = (23.0 * fs).round();
+    let word_font = pixel_font(11.0);
+    let painter = ui.painter();
+    let g_ky = painter.layout_no_wrap("KY".into(), word_font.clone(), p.hi);
+    let g_o = painter.layout_no_wrap("O".into(), word_font.clone(), p.hi);
+    let g_ame = painter.layout_no_wrap("AME".into(), word_font, p.hi);
+    let word_w = g_ky.size().x + g_o.size().x + g_ame.size().x;
+    let word_h = g_ky.size().y.max(g_o.size().y).max(g_ame.size().y);
+
+    let g_kanji = (!compact).then(|| painter.layout_no_wrap("響雨".into(), raw_label_font(10.0), p.acc));
+    let g_kana =
+        (!compact && wide).then(|| painter.layout_no_wrap("キョウアメ".into(), raw_label_font(8.0), p.dim));
+    let jp_w = match (&g_kanji, &g_kana) {
+        (Some(k), Some(ka)) => k.size().x.max(ka.size().x),
+        (Some(k), None) => k.size().x,
+        _ => 0.0,
+    };
+    let sep_w = if compact { 0.0 } else { 13.0 };
+    let total_w = mark_w + 6.0 + word_w + sep_w + jp_w + 2.0;
+    let total_h = mark_h.max(word_h + 6.0).max(24.0);
+
+    let (rect, response) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
+    let mark_rect = Rect::from_min_size(
+        pos2(rect.left(), rect.center().y - mark_h * 0.5),
+        vec2(mark_w, mark_h),
+    );
+    paint_kyoame_mark(ui.painter(), mark_rect, p);
+
+    let word_x = mark_rect.right() + 6.0;
+    let word_y = rect.center().y - word_h * 0.5 + 1.0;
+    let o_x = word_x + g_ky.size().x;
+    let o_w = g_o.size().x;
+    let ame_x = o_x + o_w;
+    ui.painter().galley(pos2(word_x, word_y), g_ky, p.hi);
+    ui.painter().galley(pos2(o_x, word_y), g_o, p.hi);
+    ui.painter().galley(pos2(ame_x, word_y), g_ame, p.hi);
+
+    // Signature accent macron bar over the "O" — avoids Silkscreen→Cozette fallback jump.
+    let macron_w = (o_w * 0.78).max(5.0);
+    let macron_h = if fs >= 1.15 { 2.0 } else { 1.5 };
+    let macron_rect = Rect::from_center_size(
+        pos2(o_x + o_w * 0.5, word_y - 2.0),
+        vec2(macron_w, macron_h),
+    );
+    ui.painter().rect_filled(macron_rect, 0.0, p.acc);
+
+    if let Some(kanji) = g_kanji {
+        let sep_x = word_x + word_w + 6.0;
+        let sep_half = (total_h * 0.40).min(10.0);
+        ui.painter().vline(
+            sep_x,
+            (rect.center().y - sep_half)..=(rect.center().y + sep_half),
+            Stroke::new(1.0, p.line),
+        );
+        let jp_x = sep_x + 7.0;
+        if let Some(kana) = g_kana {
+            let stack_h = kanji.size().y + kana.size().y - 1.0;
+            let top_y = rect.center().y - stack_h * 0.5;
+            ui.painter().galley(pos2(jp_x, top_y), kanji, p.acc);
+            ui.painter()
+                .galley(pos2(jp_x, rect.center().y + stack_h * 0.5 - kana.size().y), kana, p.dim);
+        } else {
+            let ky = rect.center().y - kanji.size().y * 0.5;
+            ui.painter().galley(pos2(jp_x, ky), kanji, p.acc);
+        }
+    }
+    response.on_hover_text("KYŌAME (Кёамэ · 響雨 / 狂雨) — ARISETSU");
+}
+
 #[cfg(test)]
 mod dither_tests {
     use super::*;

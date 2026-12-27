@@ -15,7 +15,7 @@ const PRESETS: [(&str, EqPreset); 7] = [
     ("ДЖАЗ", EqPreset::Jazz),
     ("КЛАСС", EqPreset::Classical),
     ("БАСС", EqPreset::Bass),
-    ("ПОСЛЕСВЕТ", EqPreset::Poslesvet),
+    ("КЁАМЭ", EqPreset::Poslesvet),
 ];
 const FREQUENCIES: [&str; 10] = [
     "31", "62", "125", "250", "500", "1K", "2K", "4K", "8K", "16K",

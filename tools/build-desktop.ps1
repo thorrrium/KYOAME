@@ -19,15 +19,15 @@ if ($compiler) {
 
 $project = Split-Path -Parent $PSScriptRoot
 $variant = if ($Portable) { 'portable' } else { 'desktop' }
-$exeName = if ($Portable) { 'PSLSVT-SND-Portable' } else { 'PSLSVT-SND' }
+$exeName = if ($Portable) { 'KYOAME-Portable' } else { 'KYOAME' }
 $output = Join-Path $project "target\$variant"
-$resource = Join-Path $output 'pslsvt-snd.res'
+$resource = Join-Path $output 'kyoame.res'
 $executable = Join-Path $output "$exeName.exe"
 New-Item -Path $output -ItemType Directory -Force | Out-Null
 
 Push-Location -LiteralPath (Join-Path $project 'assets')
 try {
-    & $resourceCompiler /nologo /fo $resource pslsvt-snd.rc
+    & $resourceCompiler /nologo /fo $resource kyoame.rc
     if ($LASTEXITCODE -ne 0) { throw "Icon compilation failed (rc.exe exit code $LASTEXITCODE)." }
 } finally {
     Pop-Location
@@ -52,6 +52,23 @@ try {
         [System.IO.File]::Move($staged, $executable)
     }
     Write-Output $executable
+
+    # Keep legacy PSLSVT-SND.exe mirror updated so existing Desktop/Start Menu shortcuts open KYŌAME.
+    if (-not $Portable) {
+        $legacy = Join-Path $output 'PSLSVT-SND.exe'
+        $legacyStaged = Join-Path $output 'PSLSVT-SND.new.exe'
+        try {
+            Copy-Item -LiteralPath $executable -Destination $legacyStaged -Force
+            if (Test-Path -LiteralPath $legacy) {
+                [System.IO.File]::Replace($legacyStaged, $legacy, [NullString]::Value)
+            } else {
+                [System.IO.File]::Move($legacyStaged, $legacy)
+            }
+            Write-Output $legacy
+        } catch {
+            Write-Warning "Could not update legacy shortcut mirror $legacy ($($_.Exception.Message)). Close any running player instance and re-run."
+        }
+    }
 } finally {
     if ($Portable) { $env:RUSTFLAGS = $previousRustFlags }
     Pop-Location

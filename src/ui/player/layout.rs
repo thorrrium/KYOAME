@@ -600,9 +600,7 @@ impl Player {
                 self.layout.side = !self.layout.side;
                 self.layout.queue = false;
             }
-            ui.label(RichText::new("PSLSVT//").font(pixel_font(11.0)).color(p.hi));
-            ui.add_space(-ui.spacing().item_spacing.x);
-            ui.label(RichText::new("SND").font(pixel_font(11.0)).color(p.acc));
+            widgets::kyoame_brand(ui, p, width >= 960.0, width < 700.0);
             let dots = width >= 640.0;
             let dot = if width >= 880.0 { 14.0 } else { 9.0 };
             let clock = width >= 880.0;
@@ -785,7 +783,7 @@ impl Player {
         // Subtle vertical kanji rail along the sidebar bottom-right margin.
         let side_rect = ui.max_rect();
         if side_rect.width() >= 180.0 {
-            let kanji = format!("蟻雪{}", p.glyph);
+            let kanji = format!("響雨·狂雨·{}", p.glyph);
             paint_vertical_kanji(
                 ui.painter(),
                 side_rect.right() - 10.0,
@@ -1094,7 +1092,7 @@ impl Player {
                         116.0
                     };
                     let heading = |ui: &mut Ui| {
-                        label(ui, p, "СЕЙЧАС ЗВУЧИТ · NOW PLAYING", 11.0);
+                        label(ui, p, "СЕЙЧАС ЗВУЧИТ · 響雨", 11.0);
                         ui.label(RichText::new(&title).font(label_font(24.0)).color(p.hi));
                         if let Some(meta) = metadata {
                             let year = meta.year.map(|year| year.to_string());
@@ -1334,7 +1332,7 @@ impl Player {
 
     fn bar_title(&mut self, ui: &mut Ui, p: Palette, width: f32) {
         let title = self.state.queue.get(self.state.track).map_or_else(
-            || "ПОСЛЕСВЕТ // ЗВУК · ЖДУ ФАЙЛЫ".into(),
+            || "KYŌAME · 響雨 — жду файлы".into(),
             |path| self.display_title(path).into_owned(),
         );
         let (rect, response) = ui.allocate_exact_size(vec2(width, 40.0), Sense::click());
@@ -1472,7 +1470,7 @@ impl Player {
                 egui::Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.label(
-                        RichText::new("ОПТИКА · НАСТРОЙКИ")
+                        RichText::new("НАСТРОЙКИ · ARISETSU")
                             .font(label_font(15.0))
                             .color(p.hi),
                     );
