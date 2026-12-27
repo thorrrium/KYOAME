@@ -22,7 +22,7 @@ enum Action {
 struct WidgetView {
     palette: Palette,
     title: String,
-    artwork: Option<egui::TextureHandle>,
+    artwork: Option<(egui::TextureHandle, bool)>,
     playing: bool,
     ready: bool,
 }
@@ -58,14 +58,27 @@ impl Player {
             self.state.appearance.widget_position = Some(position);
             self.dirty = true;
         }
-        let position = self.state.appearance.widget_position.or_else(|| {
-            ctx.input(|input| {
-                input.viewport().monitor_size.map(|monitor| {
-                    [
-                        (monitor.x - WIDTH - 20.0).max(0.0),
-                        (monitor.y - HEIGHT - 60.0).max(0.0),
-                    ]
-                })
+        let monitor_size = ctx.input(|input| input.viewport().monitor_size);
+        let stored_position = self.state.appearance.widget_position.filter(|&[x, y]| {
+            if !x.is_finite() || !y.is_finite() {
+                return false;
+            }
+            match monitor_size {
+                Some(monitor) => {
+                    x >= -monitor.x * 3.0
+                        && x <= monitor.x * 3.0
+                        && y >= -monitor.y * 2.0
+                        && y <= monitor.y * 2.0
+                }
+                None => true,
+            }
+        });
+        let position = stored_position.or_else(|| {
+            monitor_size.map(|monitor| {
+                [
+                    (monitor.x - WIDTH - 20.0).max(0.0),
+                    (monitor.y - HEIGHT - 60.0).max(0.0),
+                ]
             })
         });
         let mut builder = ViewportBuilder::default()
@@ -90,14 +103,16 @@ impl Player {
                 || "Ничего не играет".into(),
                 |path| self.display_title(path).into_owned(),
             ),
-            artwork: self.current_cover_handle().cloned(),
+            artwork: self
+                .current_cover_handle()
+                .map(|(handle, snap_60)| (handle.clone(), snap_60)),
             playing: self.playing,
             ready: self.engine.is_some() && !self.state.queue.is_empty(),
         };
         // The same texture may be recolored in place, so include the cover settings.
         let key = (
             view.title.clone(),
-            view.artwork.as_ref().map(egui::TextureHandle::id),
+            view.artwork.as_ref().map(|(handle, _)| handle.id()),
             self.state.palette,
             view.playing,
             view.ready,
@@ -146,7 +161,10 @@ impl WidgetView {
             .show(ui, |ui| {
                 ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let art = self.artwork.as_ref().map(egui::TextureHandle::id);
+                    let art = self.artwork.as_ref().map(|(handle, snap_60)| widgets::CoverArt {
+                        texture: handle.id(),
+                        snap_60: *snap_60,
+                    });
                     widgets::cover(ui, p, 36.0, Some(p.glyph), art, Sense::hover());
                     let (text, response) =
                         ui.allocate_exact_size(vec2(151.0, 35.0), Sense::click_and_drag());

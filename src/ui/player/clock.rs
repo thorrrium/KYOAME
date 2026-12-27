@@ -1,36 +1,19 @@
-use std::{
-    process::Command,
-    sync::mpsc::{self, Receiver, TryRecvError},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Default)]
 pub(super) struct Clock {
+    conn: Option<rusqlite::Connection>,
     sample: Option<(u64, Instant)>,
-    pending: Option<Receiver<Option<(u64, Instant)>>>,
     next_sample: Option<Instant>,
 }
 
 impl Clock {
     pub(super) fn label(&mut self) -> String {
         let now = Instant::now();
-        if let Some(receiver) = &self.pending {
-            match receiver.try_recv() {
-                Ok(sample) => {
-                    self.sample = sample;
-                    self.pending = None;
-                }
-                Err(TryRecvError::Disconnected) => self.pending = None,
-                Err(TryRecvError::Empty) => {}
+        if self.next_sample.is_none_or(|next| now >= next) {
+            if let Some(seconds) = local_seconds(&mut self.conn) {
+                self.sample = Some((seconds, now));
             }
-        }
-        if self.pending.is_none() && self.next_sample.is_none_or(|next| now >= next) {
-            let (sender, receiver) = mpsc::channel();
-            std::thread::spawn(move || {
-                let sample = local_seconds().map(|seconds| (seconds, Instant::now()));
-                let _ = sender.send(sample);
-            });
-            self.pending = Some(receiver);
             self.next_sample = Some(now + Duration::from_secs(60));
         }
         let utc = || {
@@ -51,32 +34,38 @@ impl Clock {
     }
 }
 
-fn local_seconds() -> Option<u64> {
-    // Read local time off the UI thread without adding a calendar dependency.
-    #[cfg(windows)]
-    let result = {
-        use std::os::windows::process::CommandExt;
-        Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Get-Date -Format HH:mm:ss",
-            ])
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-            .output()
-    };
-    #[cfg(not(windows))]
-    let result = Command::new("date").arg("+%H:%M:%S").output();
-    let Ok(output) = result else {
-        return None;
-    };
-    if !output.status.success() {
-        return None;
+fn local_seconds(conn: &mut Option<rusqlite::Connection>) -> Option<u64> {
+    if conn.is_none() {
+        *conn = rusqlite::Connection::open_in_memory().ok();
     }
-    let mut fields = std::str::from_utf8(&output.stdout).ok()?.trim().split(':');
+    let db = conn.as_ref()?;
+    let text: String = db
+        .query_row("SELECT strftime('%H:%M:%S', 'now', 'localtime')", [], |row| {
+            row.get(0)
+        })
+        .ok()?;
+    let mut fields = text.trim().split(':');
     let hours = fields.next()?.parse::<u64>().ok()?;
     let minutes = fields.next()?.parse::<u64>().ok()?;
     let seconds = fields.next()?.parse::<u64>().ok()?;
     Some(hours * 3600 + minutes * 60 + seconds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_reads_local_time_without_subprocesses() {
+        let mut conn = None;
+        let seconds = local_seconds(&mut conn);
+        assert!(seconds.is_some_and(|s| s < 86_400));
+
+        let mut clock = Clock::default();
+        let label = clock.label();
+        let bytes = label.as_bytes();
+        assert_eq!(bytes.len(), 8);
+        assert_eq!(bytes[2], b':');
+        assert_eq!(bytes[5], b':');
+    }
 }

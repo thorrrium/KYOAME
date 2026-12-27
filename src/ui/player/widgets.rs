@@ -293,25 +293,31 @@ pub(super) fn border(painter: &Painter, rect: Rect, color: Color32) {
     painter.rect_stroke(rect, 0, Stroke::new(1.0, color), StrokeKind::Inside);
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct CoverArt {
+    pub(super) texture: egui::TextureId,
+    pub(super) snap_60: bool,
+}
+
 pub(super) fn cover(
     ui: &mut Ui,
     p: Palette,
     side: f32,
     glyph: Option<&str>,
-    image: Option<egui::TextureId>,
+    image: Option<CoverArt>,
     sense: Sense,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(side, side), sense);
     ui.painter().rect_filled(rect, 0, p.bg);
     if let Some(image) = image {
         let available = (side - 4.0).max(1.0);
-        let width = if available >= 60.0 {
+        let width = if image.snap_60 && available >= 60.0 {
             (available / 60.0).floor() * 60.0
         } else {
             available
         };
         ui.painter().image(
-            image,
+            image.texture,
             Rect::from_center_size(rect.center(), vec2(width, width)),
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
             Color32::WHITE,
@@ -350,26 +356,50 @@ pub(super) fn cover(
 
 pub(super) fn volume_dither(ui: &Ui, p: Palette, rect: Rect, volume: f32) {
     const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-    let painter = ui.painter().with_clip_rect(rect);
-    let start = rect.min.round();
-    for x in (0..rect.width() as usize).step_by(3) {
-        painter.rect_filled(
-            Rect::from_min_size(start + vec2(x as f32, 0.0), vec2(1.0, 16.0)),
-            0,
-            p.line,
-        );
-    }
-    for y in 0..16 {
-        for x in 0..(rect.width() * volume).round() as usize {
-            if f32::from(BAYER[y % 4][x % 4]) / 16.0 < volume.max(0.08) {
-                painter.rect_filled(
-                    Rect::from_min_size(start + vec2(x as f32, y as f32), vec2(1.0, 1.0)),
-                    0,
-                    p.acc,
-                );
+    let width = (rect.width().round() as usize).max(1);
+    let height = 16usize;
+    let key = (
+        width,
+        (volume.clamp(0.0, 1.0) * 200.0).round() as u16,
+        p.line,
+        p.acc,
+    );
+    let ctx = ui.ctx();
+    let texture_id = egui::Id::unique("volume-dither-texture");
+    let handle = ctx.data_mut(|data| {
+        if let Some((cached_key, cached_tex)) =
+            data.get_temp::<((usize, u16, Color32, Color32), egui::TextureHandle)>(texture_id)
+            && cached_key == key
+        {
+            return cached_tex;
+        }
+        let mut pixels = vec![Color32::TRANSPARENT; width * height];
+        for x in (0..width).step_by(3) {
+            for y in 0..height {
+                pixels[y * width + x] = p.line;
             }
         }
-    }
+        let fill = ((width as f32 * volume.clamp(0.0, 1.0)).round() as usize).min(width);
+        let threshold_bias = volume.clamp(0.0, 1.0).max(0.08);
+        for y in 0..height {
+            for x in 0..fill {
+                if f32::from(BAYER[y % 4][x % 4]) / 16.0 < threshold_bias {
+                    pixels[y * width + x] = p.acc;
+                }
+            }
+        }
+        let image = egui::ColorImage::new([width, height], pixels);
+        let tex = ctx.load_texture("volume-dither", image, egui::TextureOptions::NEAREST);
+        data.insert_temp(texture_id, (key, tex.clone()));
+        tex
+    });
+    let start = rect.min.round();
+    ui.painter().with_clip_rect(rect).image(
+        handle.id(),
+        Rect::from_min_size(start, vec2(width as f32, height as f32)),
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
 }
 
 pub(super) fn segments(

@@ -111,36 +111,50 @@ pub(super) fn spectrum(
     let cell_height = 18.0;
     let rows = (height / cell_height).floor() as usize;
     let glyphs_for_cell = (mode == SpectrumMode::Glyphs).then(|| {
-        let font = glyph_font(step.floor().clamp(8.0, 16.0), glyphs.font);
-        GLYPHS
-            .iter()
-            .map(|ch| {
-                let mut galley = painter.layout_no_wrap(
-                    ch.to_string(),
-                    font.clone(),
-                    egui::Color32::PLACEHOLDER,
-                );
-                let width = f32::from(glyphs.width) / 100.0;
-                if width != 1.0 {
-                    let galley = Arc::make_mut(&mut galley);
-                    galley.rect.min.x *= width;
-                    galley.rect.max.x *= width;
-                    galley.mesh_bounds.min.x *= width;
-                    galley.mesh_bounds.max.x *= width;
-                    for placed in &mut galley.rows {
-                        placed.pos.x *= width;
-                        let row = Arc::make_mut(&mut placed.row);
-                        row.size.x *= width;
-                        row.visuals.mesh_bounds.min.x *= width;
-                        row.visuals.mesh_bounds.max.x *= width;
-                        for vertex in &mut row.visuals.mesh.vertices {
-                            vertex.pos.x *= width;
+        let size = step.floor().clamp(8.0, 16.0);
+        let key = (size.to_bits(), glyphs.font, glyphs.width);
+        let cache_id = egui::Id::unique("viz-glyph-galleys");
+        ui.ctx().data_mut(|data| {
+            if let Some((cached_key, cached)) =
+                data.get_temp::<((u32, crate::persist::FontChoice, u16), Arc<Vec<Arc<egui::Galley>>>)>(cache_id)
+                && cached_key == key
+            {
+                return cached;
+            }
+            let font = glyph_font(size, glyphs.font);
+            let width = f32::from(glyphs.width) / 100.0;
+            let built: Vec<_> = GLYPHS
+                .iter()
+                .map(|ch| {
+                    let mut galley = painter.layout_no_wrap(
+                        ch.to_string(),
+                        font.clone(),
+                        egui::Color32::PLACEHOLDER,
+                    );
+                    if width != 1.0 {
+                        let galley = Arc::make_mut(&mut galley);
+                        galley.rect.min.x *= width;
+                        galley.rect.max.x *= width;
+                        galley.mesh_bounds.min.x *= width;
+                        galley.mesh_bounds.max.x *= width;
+                        for placed in &mut galley.rows {
+                            placed.pos.x *= width;
+                            let row = Arc::make_mut(&mut placed.row);
+                            row.size.x *= width;
+                            row.visuals.mesh_bounds.min.x *= width;
+                            row.visuals.mesh_bounds.max.x *= width;
+                            for vertex in &mut row.visuals.mesh.vertices {
+                                vertex.pos.x *= width;
+                            }
                         }
                     }
-                }
-                galley
-            })
-            .collect::<Vec<_>>()
+                    galley
+                })
+                .collect();
+            let arc = Arc::new(built);
+            data.insert_temp(cache_id, (key, Arc::clone(&arc)));
+            arc
+        })
     });
     for (index, (&level, &peak)) in frame.bands.iter().zip(&frame.peaks).enumerate() {
         let x = (inner.left() + (index as f32 + 0.5) * step).round();

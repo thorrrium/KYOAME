@@ -48,11 +48,12 @@ pub(super) struct Layout {
     pub(super) now: bool,
     pub(super) focus: bool,
     pub(super) applied_font: crate::persist::FontChoice,
+    applied_theme: Option<(usize, bool)>,
     scene_color: Option<egui::Color32>,
     pub(super) eq_open: bool,
     side: bool,
     queue: bool,
-    settings: bool,
+    pub(super) settings: bool,
     output: bool,
     search: String,
     catalog: catalog::CatalogUi,
@@ -103,8 +104,6 @@ impl Player {
             .get(self.state.palette)
             .copied()
             .unwrap_or(PALETTES[0]);
-        theme::apply(&ctx, p);
-        ui.set_style(ctx.global_style());
         self.prepare_cover(&ctx, p);
 
         let screen = ui.max_rect();
@@ -112,6 +111,11 @@ impl Player {
             self.focus_page(ui, p, screen);
             return;
         }
+        if self.layout.applied_theme != Some((self.state.palette, false)) {
+            theme::apply(&ctx, p);
+            self.layout.applied_theme = Some((self.state.palette, false));
+        }
+        ui.set_style(ctx.global_style());
         let optics = self.effects.as_ref().map(|effects| {
             let data = EffectFrame::new(
                 &self.state,
@@ -343,11 +347,7 @@ impl Player {
         }
         let search = egui::Id::unique(SEARCH);
         let typing = ctx.memory(|mem| mem.has_focus(search));
-        let editing_path = ctx.memory(|mem| {
-            mem.has_focus(egui::Id::unique("library-folder-path"))
-                || mem.has_focus(egui::Id::unique("library-playlist-path"))
-                || mem.has_focus(egui::Id::unique("playlist-export-path"))
-        });
+        let wants_keyboard = ctx.egui_wants_keyboard_input();
         let events = ctx.input(|input| input.events.clone());
         for event in events {
             let Event::Key {
@@ -365,6 +365,13 @@ impl Player {
             if key == Key::Escape && !repeat {
                 if typing {
                     self.layout.search.clear();
+                    ctx.memory_mut(|mem| mem.surrender_focus(search));
+                } else if wants_keyboard {
+                    ctx.memory_mut(|mem| {
+                        if let Some(id) = mem.focused() {
+                            mem.surrender_focus(id);
+                        }
+                    });
                 } else if self.layout.settings {
                     self.layout.settings = false;
                 } else if self.layout.focus {
@@ -380,10 +387,9 @@ impl Player {
                 } else {
                     self.layout.search.clear();
                 }
-                ctx.memory_mut(|mem| mem.surrender_focus(search));
                 continue;
             }
-            if typing || editing_path {
+            if typing || wants_keyboard {
                 continue;
             }
             if !repeat
@@ -856,6 +862,11 @@ impl Player {
         p.fg = p.acc.lerp_to_gamma(egui::Color32::WHITE, 0.55);
         p.hi = egui::Color32::from_rgb(246, 245, 255);
         p.dim = p.fg.gamma_multiply(0.78);
+        if self.layout.applied_theme != Some((self.state.palette, true)) {
+            theme::apply(&ctx, p);
+            self.layout.applied_theme = Some((self.state.palette, true));
+        }
+        ui.set_style(ctx.global_style());
         if let Some(effects) = &self.effects {
             let data = EffectFrame::focus(
                 screen.size(),
@@ -946,8 +957,12 @@ impl Player {
         if self.layout.settings {
             self.settings(&ctx, p, screen, 1.0);
         }
+        self.volume_osd(&ctx, p, screen);
+        self.draw_toast(&ctx, p, screen);
         super::effects::style_text(&ctx, ui.layer_id(), p, self.state.optics.glow, 0.0);
-        ctx.request_repaint_after(Duration::from_millis(16));
+        if self.state.appearance.fog > 0 || self.playing || color != target {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
     }
 
     fn now_page(&mut self, ui: &mut Ui, p: Palette) {
@@ -1428,6 +1443,7 @@ impl Player {
                         self.state.appearance.interface_font =
                             crate::persist::FontChoice::default();
                         self.state.appearance.taskbar_widget = false;
+                        self.state.appearance.widget_position = None;
                         self.dirty = true;
                     }
                     self.dirty |= super::optics_settings::font_choice(

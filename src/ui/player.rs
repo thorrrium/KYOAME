@@ -37,13 +37,16 @@ pub struct Player {
     layout: layout::Layout,
     engine: Option<AudioEngine>,
     devices: Vec<String>,
+    pending_devices: Option<std::sync::mpsc::Receiver<Vec<String>>>,
     playing: bool,
     loaded: bool,
     ended: bool,
     track_error: bool,
     total: f64,
     dirty: bool,
+    saved_position: f64,
     last_save: Instant,
+    saver: Option<persist::Saver>,
     next_devices: Instant,
     toast: Option<(String, Instant)>,
     spectrum: SpectrumFrame,
@@ -71,6 +74,7 @@ impl Player {
             Err(error) => (PlayerState::default(), Some(error)),
         };
         let mut player = Self::with_state(state);
+        player.saver = Some(persist::Saver::new());
         player.layout.applied_font = player.state.appearance.interface_font;
         cc.egui_ctx
             .set_fonts(theme::interface_fonts(player.layout.applied_font));
@@ -108,18 +112,22 @@ impl Player {
     }
 
     fn with_state(state: PlayerState) -> Self {
+        let saved_position = state.position;
         Self {
             state,
             layout: layout::Layout::default(),
             engine: None,
             devices: Vec::new(),
+            pending_devices: None,
             playing: false,
             loaded: false,
             ended: false,
             track_error: false,
             total: 0.0,
             dirty: false,
+            saved_position,
             last_save: Instant::now(),
+            saver: None,
             next_devices: Instant::now() + DEVICE_INTERVAL,
             toast: None,
             spectrum: SpectrumFrame::default(),
@@ -343,6 +351,9 @@ impl Player {
                     if let Some(&track) = self.shuffle_history.last() {
                         self.cue(track, 0.0, false);
                     }
+                } else if let Some(track) = shuffle_prev_target(&self.shuffle_order, self.state.track)
+                {
+                    self.cue(track, 0.0, false);
                 }
             } else if let Some(at) = self
                 .shuffle_order
@@ -472,8 +483,9 @@ impl Player {
                     self.state.device = None;
                     self.dirty = true;
                     self.notify(LOST_TOAST.into());
+                    self.request_devices();
                 }
-                PlayerEvent::DeviceChanged(_) => self.devices = AudioEngine::devices(),
+                PlayerEvent::DeviceChanged(_) => self.request_devices(),
                 PlayerEvent::QueueOrderChanged(order)
                     if self.state.shuffle && order.len() == self.state.queue.len() =>
                 {
@@ -485,7 +497,9 @@ impl Player {
         if self.loaded {
             if self.state.position != position {
                 self.state.position = position;
-                self.dirty = true;
+                if (self.state.position - self.saved_position).abs() >= 1.0 {
+                    self.dirty = true;
+                }
             }
             self.total = total;
         }
@@ -680,16 +694,60 @@ impl Player {
         }
     }
 
+    fn request_devices(&mut self) {
+        if self.pending_devices.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending_devices = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(AudioEngine::devices());
+        });
+    }
+
+    fn collect_devices(&mut self) {
+        let Some(receiver) = &self.pending_devices else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(devices) => {
+                self.devices = devices;
+                self.pending_devices = None;
+                if self.engine.is_none() && !self.devices.is_empty() {
+                    self.connect();
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.pending_devices = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
     fn save(&mut self) {
         if !self.dirty {
             return;
         }
         self.last_save = Instant::now();
-        match persist::save(&self.state) {
-            Ok(()) => self.dirty = false,
-            Err(error) => {
-                eprintln!("Не удалось сохранить настройки: {error}");
-                self.notify(format!("Не удалось сохранить настройки: {error}"));
+        self.saved_position = self.state.position;
+        if let Some(saver) = &self.saver {
+            match saver.schedule(self.state.clone()) {
+                Ok(()) => self.dirty = false,
+                Err(_) => match persist::save(&self.state) {
+                    Ok(()) => self.dirty = false,
+                    Err(error) => {
+                        eprintln!("Не удалось сохранить настройки: {error}");
+                        self.notify(format!("Не удалось сохранить настройки: {error}"));
+                    }
+                },
+            }
+        } else {
+            match persist::save(&self.state) {
+                Ok(()) => self.dirty = false,
+                Err(error) => {
+                    eprintln!("Не удалось сохранить настройки: {error}");
+                    self.notify(format!("Не удалось сохранить настройки: {error}"));
+                }
             }
         }
     }
@@ -698,12 +756,14 @@ impl Player {
 impl eframe::App for Player {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let now = Instant::now();
-        if now >= self.next_devices {
-            self.devices = AudioEngine::devices();
-            if self.engine.is_none() && !self.devices.is_empty() {
-                self.connect();
-            }
+        self.collect_devices();
+        if (self.layout.settings || self.engine.is_none()) && now >= self.next_devices {
+            self.request_devices();
             self.next_devices = now + DEVICE_INTERVAL;
+        }
+        if let Some(error) = self.saver.as_ref().and_then(persist::Saver::take_error) {
+            eprintln!("Не удалось сохранить настройки: {error}");
+            self.notify(format!("Не удалось сохранить настройки: {error}"));
         }
         self.sync_audio();
         self.sync_library();
@@ -773,7 +833,16 @@ impl eframe::App for Player {
 
     fn on_exit(&mut self) {
         self.sync_audio();
-        self.save();
+        if let Some(saver) = &mut self.saver {
+            if let Err(error) = saver.flush_and_save(&self.state) {
+                eprintln!("Не удалось сохранить настройки: {error}");
+            } else {
+                self.dirty = false;
+                self.saved_position = self.state.position;
+            }
+        } else {
+            self.save();
+        }
     }
 }
 
@@ -792,6 +861,15 @@ fn manual_target(current: usize, count: usize, offset: isize) -> Option<usize> {
     } else {
         (current + 1) % count
     })
+}
+
+fn shuffle_prev_target(order: &[usize], current: usize) -> Option<usize> {
+    if order.len() < 2 {
+        return None;
+    }
+    let at = order.iter().position(|&index| index == current).unwrap_or(0);
+    let prev = at.checked_sub(1).unwrap_or(order.len() - 1);
+    order.get(prev).copied()
 }
 
 fn time_label(seconds: f64) -> String {
@@ -844,5 +922,22 @@ mod tests {
         assert_eq!(manual_target(2, 3, 1), Some(0));
         assert_eq!(manual_target(1, 3, 1), Some(2));
         assert_eq!(manual_target(1, 3, -1), Some(0));
+    }
+
+    #[test]
+    fn shuffle_previous_uses_history_and_wraps_when_history_has_one_item() {
+        assert_eq!(super::shuffle_prev_target(&[], 0), None);
+        assert_eq!(super::shuffle_prev_target(&[2], 2), None);
+        assert_eq!(super::shuffle_prev_target(&[2, 0, 3, 1], 2), Some(1));
+        assert_eq!(super::shuffle_prev_target(&[2, 0, 3, 1], 3), Some(0));
+
+        let mut player = Player::with_state(Default::default());
+        player.state.queue = ["a", "b", "c", "d"].map(PathBuf::from).to_vec();
+        player.state.shuffle = true;
+        player.shuffle_order = vec![2, 0, 3, 1];
+        player.state.track = 2;
+        player.shuffle_history = vec![0, 2];
+        player.step(-1);
+        assert_eq!(player.shuffle_history, vec![0]);
     }
 }

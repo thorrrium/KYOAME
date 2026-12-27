@@ -9,6 +9,7 @@ use super::{
 
 pub struct Shell {
     palette: usize,
+    applied_palette: Option<usize>,
     scale: Option<f32>,
     background: Arc<Quad>,
     foreground: Arc<Quad>,
@@ -28,6 +29,7 @@ impl Shell {
             .ok_or("wgpu не инициализирован")?;
         Ok(Self {
             palette: 0,
+            applied_palette: Some(0),
             scale: None,
             background: Quad::new(state),
             foreground: Quad::new(state),
@@ -83,7 +85,10 @@ impl eframe::App for Shell {
         let scale = self.scale.unwrap_or(if native < 1.5 { 1.0 } else { 2.0 });
         // Compensate native fractional DPI so final physical pixels per point is exactly 1 or 2.
         ctx.set_zoom_factor(scale / native);
-        theme::apply(&ctx, PALETTES[self.palette]);
+        if self.applied_palette != Some(self.palette) {
+            theme::apply(&ctx, PALETTES[self.palette]);
+            self.applied_palette = Some(self.palette);
+        }
         let p = PALETTES[self.palette];
         let screen = ui.max_rect();
         let bg = ctx.layer_painter(egui::LayerId::background());

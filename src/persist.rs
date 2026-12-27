@@ -1,9 +1,14 @@
-use std::{fs, io, path::PathBuf};
+use std::{
+    fs, io,
+    path::PathBuf,
+    sync::mpsc,
+    thread::{self, JoinHandle},
+};
 
 use pslsvt_snd::audio::RepeatMode;
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct PlayerState {
     pub queue: Vec<PathBuf>,
@@ -352,6 +357,67 @@ pub fn save(state: &PlayerState) -> io::Result<()> {
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&temporary, data)?;
     fs::rename(temporary, path)
+}
+
+pub struct Saver {
+    sender: Option<mpsc::Sender<PlayerState>>,
+    errors: mpsc::Receiver<String>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Saver {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel::<PlayerState>();
+        let (err_tx, errors) = mpsc::channel::<String>();
+        let worker = thread::Builder::new()
+            .name("persist-save".into())
+            .spawn(move || {
+                while let Ok(mut state) = rx.recv() {
+                    while let Ok(newer) = rx.try_recv() {
+                        state = newer;
+                    }
+                    if let Err(error) = save(&state) {
+                        let _ = err_tx.send(error.to_string());
+                    }
+                }
+            })
+            .ok();
+        Self {
+            sender: worker.is_some().then_some(tx),
+            errors,
+            worker,
+        }
+    }
+
+    pub fn schedule(&self, state: PlayerState) -> io::Result<()> {
+        if let Some(sender) = &self.sender
+            && sender.send(state).is_ok()
+        {
+            return Ok(());
+        }
+        Err(io::Error::other("поток сохранения остановлен"))
+    }
+
+    pub fn take_error(&self) -> Option<String> {
+        self.errors.try_recv().ok()
+    }
+
+    pub fn flush_and_save(&mut self, state: &PlayerState) -> io::Result<()> {
+        self.sender.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        save(state)
+    }
+}
+
+impl Drop for Saver {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 #[cfg(test)]

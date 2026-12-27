@@ -84,11 +84,14 @@ enum Dialog {
     Delete(i64, String),
 }
 
+type FolderListing = (Vec<PathBuf>, Vec<PathBuf>);
+
 struct FolderPicker {
     path: PathBuf,
     input: String,
     entries: Vec<PathBuf>,
-    pending: Option<Receiver<std::io::Result<Vec<PathBuf>>>>,
+    drives: Vec<PathBuf>,
+    pending: Option<Receiver<std::io::Result<FolderListing>>>,
     error: Option<String>,
 }
 
@@ -97,7 +100,7 @@ impl FolderPicker {
         let (tx, rx) = mpsc::channel();
         let directory = path.clone();
         std::thread::spawn(move || {
-            let list = || -> std::io::Result<Vec<PathBuf>> {
+            let list = || -> std::io::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
                 let mut entries = Vec::new();
                 for entry in std::fs::read_dir(directory)? {
                     let entry = entry?;
@@ -106,7 +109,14 @@ impl FolderPicker {
                     }
                 }
                 entries.sort_unstable();
-                Ok(entries)
+                #[cfg(windows)]
+                let drives = (b'A'..=b'Z')
+                    .map(|letter| PathBuf::from(format!("{}:\\", letter as char)))
+                    .filter(|drive| drive.exists())
+                    .collect();
+                #[cfg(not(windows))]
+                let drives = Vec::new();
+                Ok((entries, drives))
             };
             let _ = tx.send(list());
         });
@@ -114,6 +124,7 @@ impl FolderPicker {
             input: path.display().to_string(),
             path,
             entries: Vec::new(),
+            drives: Vec::new(),
             pending: Some(rx),
             error: None,
         }
@@ -124,7 +135,10 @@ impl FolderPicker {
             return;
         };
         match pending.try_recv() {
-            Ok(Ok(entries)) => self.entries = entries,
+            Ok(Ok((entries, drives))) => {
+                self.entries = entries;
+                self.drives = drives;
+            }
             Ok(Err(error)) => self.error = Some(error.to_string()),
             Err(TryRecvError::Disconnected) => self.error = Some("Папка недоступна".into()),
             Err(TryRecvError::Empty) => {
@@ -275,21 +289,25 @@ impl Player {
         self.layout.catalog.dialog = Some(Dialog::Folder(FolderPicker::open(start)));
     }
 
-    pub(super) fn current_cover(&self) -> Option<egui::TextureId> {
-        self.current_cover_handle().map(TextureHandle::id)
+    pub(super) fn current_cover(&self) -> Option<widgets::CoverArt> {
+        self.current_cover_handle()
+            .map(|(texture, snap_60)| widgets::CoverArt {
+                texture: texture.id(),
+                snap_60,
+            })
     }
 
-    pub(in crate::ui::player) fn current_cover_handle(&self) -> Option<&TextureHandle> {
+    pub(in crate::ui::player) fn current_cover_handle(&self) -> Option<(&TextureHandle, bool)> {
         let embedded = &self.layout.embedded_cover;
         if self.state.queue.get(self.state.track) == embedded.requested.as_ref()
             && let Some(texture) = &embedded.texture
         {
-            return Some(texture);
+            return Some((texture, false));
         }
         self.layout
             .cover_texture
             .as_ref()
-            .map(|(_, _, texture)| texture)
+            .map(|(_, _, texture)| (texture, true))
     }
 
     pub(super) fn toggle_favorite(&mut self, path: PathBuf) {
@@ -1264,6 +1282,17 @@ impl Player {
             })
             .inner;
         let mut next = jump;
+        if !folder.drives.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for drive in &folder.drives {
+                    let active = folder.path.starts_with(drive);
+                    if button(ui, p, &drive.display().to_string(), active).clicked() {
+                        next = Some(drive.clone());
+                    }
+                }
+            });
+        }
         if button(ui, p, "НА УРОВЕНЬ ВЫШЕ", false).clicked() {
             next = folder.path.parent().map(Path::to_path_buf);
         }
