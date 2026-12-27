@@ -5,7 +5,7 @@ use eframe::egui::{
     StrokeKind, Ui, pos2, vec2,
 };
 
-use crate::ui::theme::{Palette, label_font, pixel_font};
+use crate::ui::theme::{Palette, label_font, pixel_font, raw_label_font};
 
 pub(super) fn volume_wheel(response: &Response) -> f32 {
     if !response.contains_pointer() {
@@ -153,7 +153,8 @@ pub(super) fn icon(painter: &Painter, center: Pos2, icon: Icon, color: Color32) 
 }
 
 pub(super) fn button(ui: &mut Ui, p: Palette, title: &str, selected: bool) -> Response {
-    button_with_height(ui, p, title, selected, 28.0)
+    let height = (28.0 * crate::ui::theme::font_scale()).round().max(24.0);
+    button_with_height(ui, p, title, selected, height)
 }
 
 pub(super) fn button_with_height(
@@ -186,9 +187,12 @@ pub(super) fn toggle_switch(ui: &mut Ui, p: Palette, title: &str, value: &mut bo
     let font = label_font(11.0);
     let state_text = if *value { "ВКЛ" } else { "ВЫКЛ" };
     let state_font = pixel_font(8.0);
+    let state_galley = ui.painter().layout_no_wrap(state_text.into(), state_font.clone(), p.dim);
     let label_galley = ui.painter().layout_no_wrap(title.into(), font, p.fg);
-    let width = (label_galley.size().x + 56.0).ceil();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
+    let badge_w = (state_galley.size().x + 10.0).ceil().max(38.0);
+    let height = (24.0 * crate::ui::theme::font_scale()).round().max(22.0);
+    let width = (label_galley.size().x + badge_w + 18.0).ceil();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let hovered = response.hovered() || response.has_focus();
     ui.painter().rect_filled(
         rect,
@@ -204,7 +208,7 @@ pub(super) fn toggle_switch(ui: &mut Ui, p: Palette, title: &str, value: &mut bo
         rect,
         if *value || hovered { p.acc } else { p.line },
     );
-    let badge = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(38.0, 16.0));
+    let badge = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(badge_w, height - 8.0));
     ui.painter()
         .rect_filled(badge, 0, if *value { p.acc } else { p.bg });
     ui.painter().text(
@@ -237,10 +241,11 @@ pub(super) fn segmented<T: Copy + PartialEq>(
     value: &mut T,
 ) -> bool {
     let mut changed = false;
+    let height = (24.0 * crate::ui::theme::font_scale()).round().max(22.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         for &(title, option) in options {
-            if button_with_height(ui, p, title, *value == option, 24.0).clicked()
+            if button_with_height(ui, p, title, *value == option, height).clicked()
                 && *value != option
             {
                 *value = option;
@@ -298,7 +303,7 @@ pub(super) fn paint_vertical_kanji(
     text: &str,
     p: Palette,
 ) {
-    let font = label_font(12.0);
+    let font = raw_label_font(12.0);
     let step = 16.0;
     let color = p.dim.gamma_multiply(0.55);
     for (idx, ch) in text.chars().enumerate() {
@@ -345,7 +350,8 @@ pub(super) fn labeled_icon(
     let galley = ui
         .painter()
         .layout_no_wrap(title.into(), label_font(11.0), p.fg);
-    let response = control(ui, p, vec2((galley.size().x + 34.0).ceil(), 28.0), selected);
+    let height = (28.0 * crate::ui::theme::font_scale()).round().max(24.0);
+    let response = control(ui, p, vec2((galley.size().x + 34.0).ceil(), height), selected);
     let center = response.rect.left_center();
     icon(ui.painter(), center + vec2(13.0, 0.0), glyph, p.hi);
     let origin = center + vec2(25.0, -galley.size().y * 0.5);
@@ -470,7 +476,7 @@ pub(super) fn cover(
         rect.shrink(inset),
         p.pan.lerp_to_gamma(p.line, 0.65),
     );
-    let font = label_font((side * 0.40).round());
+    let font = raw_label_font((side * 0.40).round());
     let glyph = glyph
         .filter(|glyph| {
             glyph

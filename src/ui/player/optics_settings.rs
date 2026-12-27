@@ -3,7 +3,7 @@ use std::ops::RangeInclusive;
 use eframe::egui::{self, Ui};
 
 use crate::{
-    persist::{Appearance, FontChoice, Optics, RainSet},
+    persist::{AmbientColorMode, AmbientMode, Appearance, FontChoice, NoiseMode, Optics, RainSet},
     ui::theme::Palette,
 };
 
@@ -19,59 +19,121 @@ impl Player {
         let appearance = &mut self.state.appearance;
         let previous_spectrum = optics.spectrum();
         let defaults = Optics::default();
-        settings_section(ui, p, "ЭЛТ И НОСИТЕЛЬ", false, |ui| {
+        settings_section(ui, p, "АКТИВНЫЙ ФОН", true, |ui| {
             if reset_button(ui, p) {
                 *optics = Optics {
-                    glow: defaults.glow,
-                    glitch: defaults.glitch,
-                    scan: defaults.scan,
-                    grain: defaults.grain,
-                    film: defaults.film,
-                    vignette: defaults.vignette,
-                    retrace: defaults.retrace,
-                    rays: defaults.rays,
-                    creases: defaults.creases,
-                    ..*optics
-                };
-                self.dirty = true;
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
-                self.dirty |= toggle_switch(ui, p, "Глитчи", &mut optics.glitch);
-                self.dirty |= toggle_switch(ui, p, "Зерно", &mut optics.grain);
-                self.dirty |= toggle_switch(ui, p, "Виньетка", &mut optics.vignette);
-                self.dirty |= toggle_switch(ui, p, "Развёртка", &mut optics.retrace);
-                self.dirty |= toggle_switch(ui, p, "Лучи (ЭЛТ)", &mut optics.rays);
-                self.dirty |= toggle_switch(ui, p, "Складки (бумага)", &mut optics.creases);
-            });
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                self.dirty |= fader(ui, p, "СВЕЧЕНИЕ", &mut optics.glow, 0.0..=14.0, "", 0.5);
-                self.dirty |= fader(ui, p, "СКАН-ЛИНИИ", &mut optics.scan, 0.0..=2.0, "", 0.05);
-                self.dirty |= fader(ui, p, "СТАРАЯ ПЛЁНКА", &mut optics.film, 0..=100, "%", 1.0);
-            });
-        });
-        settings_section(ui, p, "ДОЖДЬ И СЕТКА", false, |ui| {
-            if reset_button(ui, p) {
-                *optics = Optics {
+                    ambient_mode: defaults.ambient_mode,
+                    ambient_color: defaults.ambient_color,
+                    ambient_opacity: defaults.ambient_opacity,
+                    ambient_contrast: defaults.ambient_contrast,
+                    ambient_weight: defaults.ambient_weight,
+                    ambient_density: defaults.ambient_density,
+                    ambient_speed: defaults.ambient_speed,
+                    glyph_drift: defaults.glyph_drift,
                     grid: defaults.grid,
-                    rain: defaults.rain,
+                    grid_pitch: defaults.grid_pitch,
+                    grid_alpha: defaults.grid_alpha,
                     rain_set: defaults.rain_set,
-                    rain_speed: defaults.rain_speed,
-                    rain_density: defaults.rain_density,
-                    rain_brightness: defaults.rain_brightness,
-                    rain_trail: defaults.rain_trail,
                     ..*optics
                 };
                 self.dirty = true;
             }
+            label(ui, p, "Режим фона", 11.0);
+            self.dirty |= segmented(
+                ui,
+                p,
+                &[
+                    ("Тропа муравья", AmbientMode::Ant),
+                    ("Рельеф + Тропы", AmbientMode::Relief),
+                    ("Линии тишины", AmbientMode::Isolines),
+                    ("Караван", AmbientMode::Caravan),
+                    ("Слои глубины", AmbientMode::Depth),
+                    ("Узлы", AmbientMode::Joints),
+                    ("Сигнал", AmbientMode::Waves),
+                    ("Поле глифов", AmbientMode::Tapestry),
+                    ("Телеграф глифов", AmbientMode::Rain),
+                    ("Статика", AmbientMode::Static),
+                ],
+                &mut optics.ambient_mode,
+            );
+            ui.add_space(4.0);
+            label(ui, p, "Цвет фона", 11.0);
+            self.dirty |= segmented(
+                ui,
+                p,
+                &[
+                    ("Моно", AmbientColorMode::Mono),
+                    ("Акцент", AmbientColorMode::Accent),
+                    ("Дуотон+", AmbientColorMode::Duotone),
+                ],
+                &mut optics.ambient_color,
+            );
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
                 self.dirty |= toggle_switch(ui, p, "Реперная сетка", &mut optics.grid);
-                self.dirty |= toggle_switch(ui, p, "Дождь символов", &mut optics.rain);
+                self.dirty |= toggle_switch(ui, p, "След глифов", &mut optics.glyph_drift);
             });
+            ui.add_enabled_ui(optics.grid, |ui| {
+                label(ui, p, "Шаг сетки", 11.0);
+                self.dirty |= segmented(
+                    ui,
+                    p,
+                    &[("48 px", 48), ("64 px", 64), ("96 px", 96)],
+                    &mut optics.grid_pitch,
+                );
+            });
+            ui.add_space(4.0);
+            self.dirty |= ui
+                .add(
+                    egui::Slider::new(&mut optics.ambient_opacity, 0..=100)
+                        .text("Видимость фона")
+                        .suffix("%"),
+                )
+                .changed();
+            self.dirty |= ui
+                .add(
+                    egui::Slider::new(&mut optics.ambient_contrast, 50..=180)
+                        .text("Контраст")
+                        .suffix("%"),
+                )
+                .changed();
+            self.dirty |= ui
+                .add(
+                    egui::Slider::new(&mut optics.ambient_weight, 0.6..=3.0)
+                        .step_by(0.1)
+                        .text("Толщина линий")
+                        .suffix(" px"),
+                )
+                .changed();
+            self.dirty |= ui
+                .add(
+                    egui::Slider::new(&mut optics.ambient_density, 30..=180)
+                        .text("Плотность")
+                        .suffix("%"),
+                )
+                .changed();
+            self.dirty |= ui
+                .add(
+                    egui::Slider::new(&mut optics.ambient_speed, 0.2..=2.5)
+                        .step_by(0.1)
+                        .text("Скорость")
+                        .suffix("×"),
+                )
+                .changed();
+            ui.add_enabled_ui(optics.grid, |ui| {
+                self.dirty |= ui
+                    .add(
+                        egui::Slider::new(&mut optics.grid_alpha, 0..=100)
+                            .text("Яркость сетки")
+                            .suffix("%"),
+                    )
+                    .changed();
+            });
+            ui.add_space(2.0);
+            label(ui, p, "Набор глифов", 11.0);
             let choice = [
-                ("Смешанный", RainSet::Mixed),
+                ("Арисэтцу (смеш.)", RainSet::Mixed),
                 ("Кана", RainSet::Kana),
                 ("Кандзи", RainSet::Kanji),
                 ("Латиница", RainSet::Latin),
@@ -89,29 +151,64 @@ impl Player {
                             .changed();
                     }
                 });
-            ui.horizontal_wrapped(|ui| {
-                self.dirty |= fader(ui, p, "СКОРОСТЬ", &mut optics.rain_speed, 1..=20, "", 1.0);
-                self.dirty |= fader(
-                    ui,
-                    p,
-                    "ПЛОТНОСТЬ",
-                    &mut optics.rain_density,
-                    10..=100,
-                    "%",
-                    1.0,
-                );
+        });
+        settings_section(ui, p, "ЭЛТ, ШУМ И НОСИТЕЛЬ", true, |ui| {
+            if reset_button(ui, p) {
+                *optics = Optics {
+                    glow: defaults.glow,
+                    glitch: defaults.glitch,
+                    scan: defaults.scan,
+                    noise_mode: defaults.noise_mode,
+                    noise_intensity: defaults.noise_intensity,
+                    vignette: defaults.vignette,
+                    rays: defaults.rays,
+                    creases: defaults.creases,
+                    ..*optics
+                };
+                self.dirty = true;
+            }
+            label(ui, p, "Шум носителя", 11.0);
+            let prev_noise = optics.noise_mode;
+            if segmented(
+                ui,
+                p,
+                &[
+                    ("Снег ЭЛТ", NoiseMode::Snow),
+                    ("Плёнка", NoiseMode::Film),
+                    ("Снег + Плёнка", NoiseMode::Both),
+                    ("Выкл", NoiseMode::Off),
+                ],
+                &mut optics.noise_mode,
+            ) {
+                if prev_noise == NoiseMode::Off
+                    && optics.noise_mode != NoiseMode::Off
+                    && optics.noise_intensity == 0
+                {
+                    optics.noise_intensity = defaults.noise_intensity;
+                }
+                self.dirty = true;
+            }
+            ui.add_enabled_ui(optics.noise_mode != NoiseMode::Off, |ui| {
+                self.dirty |= ui
+                    .add(
+                        egui::Slider::new(&mut optics.noise_intensity, 0..=25)
+                            .text("Интенсивность шума")
+                            .suffix("%"),
+                    )
+                    .changed();
             });
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                self.dirty |= fader(
-                    ui,
-                    p,
-                    "ЯРКОСТЬ",
-                    &mut optics.rain_brightness,
-                    20..=100,
-                    "%",
-                    1.0,
-                );
-                self.dirty |= fader(ui, p, "СЛЕД", &mut optics.rain_trail, 4..=26, "", 1.0);
+                ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+                self.dirty |= toggle_switch(ui, p, "Виньетка", &mut optics.vignette);
+                self.dirty |= toggle_switch(ui, p, "Лучи (ЭЛТ)", &mut optics.rays);
+                self.dirty |= toggle_switch(ui, p, "Складки (бумага)", &mut optics.creases);
+                self.dirty |= toggle_switch(ui, p, "Глитчи", &mut optics.glitch);
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                self.dirty |= fader(ui, p, "СВЕЧЕНИЕ", &mut optics.glow, 0.0..=14.0, "", 0.5);
+                self.dirty |= fader(ui, p, "СКАН-ЛИНИИ", &mut optics.scan, 0.0..=2.0, "", 0.05);
             });
         });
         settings_section(ui, p, "ВИЗУАЛИЗАТОР", false, |ui| {

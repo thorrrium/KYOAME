@@ -22,7 +22,7 @@ impl Shell {
         cc: &eframe::CreationContext<'_>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         cc.egui_ctx.set_fonts(theme::fonts());
-        theme::apply(&cc.egui_ctx, PALETTES[0]);
+        theme::apply(&cc.egui_ctx, PALETTES[0], 100);
         let state = cc
             .wgpu_render_state
             .as_ref()
@@ -86,7 +86,7 @@ impl eframe::App for Shell {
         // Compensate native fractional DPI so final physical pixels per point is exactly 1 or 2.
         ctx.set_zoom_factor(scale / native);
         if self.applied_palette != Some(self.palette) {
-            theme::apply(&ctx, PALETTES[self.palette]);
+            theme::apply(&ctx, PALETTES[self.palette], 100);
             self.applied_palette = Some(self.palette);
         }
         let p = PALETTES[self.palette];

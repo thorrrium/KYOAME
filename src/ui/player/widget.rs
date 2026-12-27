@@ -5,7 +5,7 @@ use super::{
     Player,
     widgets::{self, Icon, icon_button},
 };
-use crate::ui::theme::{PALETTES, Palette, label_font};
+use crate::ui::theme::{PALETTES, Palette, raw_label_font};
 
 const WIDTH: f32 = 336.0;
 const HEIGHT: f32 = 54.0;
@@ -179,7 +179,7 @@ impl WidgetView {
                         }
                         since.elapsed().as_secs_f32()
                     });
-                    widgets::marquee(ui, text, &self.title, label_font(12.0), p.hi, elapsed);
+                    widgets::marquee(ui, text, &self.title, raw_label_font(12.0), p.hi, elapsed);
                     if response.drag_started() {
                         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     } else if response.clicked() {

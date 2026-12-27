@@ -3,7 +3,10 @@ use std::sync::Arc;
 use eframe::{egui, egui_wgpu, wgpu};
 
 use crate::{
-    persist::{BackgroundSpectrum, LibraryRain, PlayerState, RainSet, SpectrumMode},
+    persist::{
+        AmbientColorMode, AmbientMode, BackgroundSpectrum, LibraryRain, NoiseMode, PlayerState,
+        RainSet, SpectrumMode,
+    },
     ui::theme::{self, Palette, RAIN_POOLS},
 };
 
@@ -43,7 +46,11 @@ impl Effects {
     }
 
     pub(super) fn overlay(&self, ctx: &egui::Context, rect: egui::Rect, data: &EffectFrame) {
-        if data.params[38..44].iter().all(|&value| value == 0.0) {
+        let scan_off = data.params[38] == 0.0;
+        let noise_off = data.params[39] == 0.0 || data.params[41] == 0.0;
+        let vignette_off = data.params[40] == 0.0;
+        let glitch_off = data.params[42] == 0.0;
+        if scan_off && noise_off && vignette_off && glitch_off {
             return;
         }
         let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("optics-overlay"));
@@ -73,9 +80,10 @@ impl EffectFrame {
     }
 
     pub(super) fn set_glitch(&mut self, level: f32) {
-        self.params[43] = level;
+        self.params[42] = level;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         state: &PlayerState,
         palette: Palette,
@@ -83,68 +91,55 @@ impl EffectFrame {
         scale: f32,
         clock: f32,
         now_playing: bool,
+        cursor: egui::Pos2,
         bands: &[f32],
     ) -> Self {
         let settings = &state.optics;
-        let rain_brightness = if settings.rain {
-            f32::from(settings.rain_brightness) / 100.0
-                * if state.volume == 0.0 { 0.35 } else { 1.0 }
-                * if now_playing {
-                    1.0
-                } else {
-                    match state.library_rain {
-                        LibraryRain::Quiet => 0.35,
-                        LibraryRain::Full => 1.0,
-                        LibraryRain::Off => 0.0,
-                    }
-                }
-        } else {
-            0.0
-        };
         let depth = if background_enabled(state, now_playing) {
             f32::from(settings.depth) / 100.0
         } else {
             0.0
         };
         let (first, count) = glyph_range(settings.rain_set);
+        let noise_mode = match settings.noise_mode {
+            NoiseMode::Off => 0.0,
+            NoiseMode::Snow => 1.0,
+            NoiseMode::Film => 2.0,
+            NoiseMode::Both => 3.0,
+        };
         let mut params = [0.0; UNIFORM_FLOATS];
         let uniforms = [
             [size.x, size.y, scale, clock],
             palette.bg.to_normalized_gamma_f32(),
-            palette.line.to_normalized_gamma_f32(),
+            palette.fg.to_normalized_gamma_f32(),
             palette.acc.to_normalized_gamma_f32(),
             palette.ac2.to_normalized_gamma_f32(),
             palette.hi.to_normalized_gamma_f32(),
             palette.warn.to_normalized_gamma_f32(),
             [
                 f32::from(settings.grid),
-                f32::from(settings.rain_density) / 100.0,
-                rain_brightness,
-                f32::from(settings.rain_trail),
+                f32::from(settings.grid_pitch),
+                f32::from(settings.grid_alpha) / 100.0,
+                f32::from(settings.ambient_color == AmbientColorMode::Mono),
             ],
-            [
-                f32::from(settings.rain_speed),
-                first as f32,
-                count as f32,
-                depth,
-            ],
+            [cursor.x, cursor.y, depth, settings.ambient_speed],
             [
                 bands.len().min(64) as f32,
                 f32::from(state.spectrum_mode == SpectrumMode::Glyphs),
                 (palette.scan * settings.scan).clamp(0.0, 1.0),
-                if settings.grain { palette.grain } else { 0.0 },
+                noise_mode,
             ],
             [
                 f32::from(settings.vignette),
-                f32::from(settings.retrace),
-                f32::from(settings.film) / 100.0,
+                f32::from(settings.noise_intensity) / 100.0,
                 0.0,
+                f32::from(palette.is_light),
             ],
             [
-                f32::from(palette.is_light),
                 f32::from(settings.rays),
                 f32::from(settings.creases),
-                0.0,
+                first as f32,
+                count as f32,
             ],
         ];
         for (slot, values) in params.as_chunks_mut::<4>().0.iter_mut().zip(uniforms) {
@@ -217,7 +212,19 @@ fn style_shape(shape: &mut egui::Shape, palette: Palette, glow: f32, glitch: f32
             };
             let radius = (glow * 0.28).max(0.9);
             let opacity = if palette.is_light { 0.075 } else { 0.14 };
-            let mut shapes = Vec::with_capacity(5);
+            let mut shapes = Vec::with_capacity(if palette.is_light { 5 } else { 7 });
+            if !palette.is_light {
+                // Subtle ARISETSU-G horizontal phosphor smear with secondary accent.
+                let smear_offset = 1.2 * (strength * 0.6).min(1.4);
+                for x in [smear_offset, -smear_offset] {
+                    let mut smear = text.clone();
+                    smear.pos.x += x;
+                    smear.underline = egui::Stroke::NONE;
+                    smear.override_text_color =
+                        Some(palette.ac2.gamma_multiply(0.08 * strength));
+                    shapes.push(egui::Shape::Text(smear));
+                }
+            }
             for (x, y) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
                 let mut halo = text.clone();
                 halo.pos += egui::vec2(x, y) * radius;
@@ -241,10 +248,10 @@ pub(super) fn background_enabled(state: &PlayerState, now_playing: bool) -> bool
 
 pub(super) fn animation_active(state: &PlayerState, now_playing: bool) -> bool {
     let optics = &state.optics;
-    (optics.rain && (now_playing || state.library_rain != LibraryRain::Off))
-        || optics.grain
-        || optics.retrace
-        || optics.film > 0
+    (optics.ambient_mode != AmbientMode::Static
+        && optics.ambient_opacity > 0
+        && (now_playing || state.library_rain != LibraryRain::Off))
+        || (optics.noise_mode != NoiseMode::Off && optics.noise_intensity > 0)
         || background_enabled(state, now_playing)
 }
 
@@ -273,7 +280,7 @@ fn glyph_atlas(state: &egui_wgpu::RenderState) -> wgpu::TextureView {
         fonts.begin_pass(TextOptions::default(), Default::default());
         let galley = fonts.with_pixels_per_point(1.0).layout_no_wrap(
             ch.to_string(),
-            theme::label_font(16.0),
+            theme::raw_label_font(16.0),
             egui::Color32::WHITE,
         );
         let atlas = fonts.texture_atlas().image();
@@ -451,31 +458,36 @@ mod tests {
                 1.0,
                 3.0,
                 now,
+                egui::pos2(400.0, 180.0),
                 &[0.5; 64],
             )
             .params
         };
         let library = frame(&state, false);
         let now = frame(&state, true);
-        assert_eq!(library[30], 0.35);
-        assert_eq!(now[30], 1.0);
-        assert_eq!(library[35], 0.0);
-        assert_eq!(now[35], 0.34);
+        assert_eq!(library[28], 1.0);
+        assert_eq!(library[29], 64.0);
+        assert_eq!(library[34], 0.0);
+        assert_eq!(now[34], 0.34);
+        assert_eq!(now[39], 3.0); // NoiseMode::Both
+        assert!((now[41] - 0.04).abs() < 1e-6);
         assert_eq!(now[111], 0.5);
         state.background_spectrum = BackgroundSpectrum::Everywhere;
         state.library_rain = LibraryRain::Off;
-        assert_eq!(frame(&state, false)[35], 0.34);
-        assert_eq!(frame(&state, false)[30], 0.0);
+        assert_eq!(frame(&state, false)[34], 0.34);
         state.optics.grid = false;
         state.optics.scan = 0.0;
-        state.optics.grain = false;
+        state.optics.noise_mode = NoiseMode::Off;
+        state.optics.noise_intensity = 0;
         state.optics.vignette = false;
-        state.optics.retrace = false;
-        state.optics.film = 0;
+        state.optics.ambient_mode = AmbientMode::Static;
         state.background_spectrum = BackgroundSpectrum::Off;
         let quiet = frame(&state, false);
-        assert_eq!(&quiet[38..43], &[0.0; 5]);
         assert_eq!(quiet[28], 0.0);
+        assert_eq!(quiet[38], 0.0);
+        assert_eq!(quiet[39], 0.0);
+        assert_eq!(quiet[40], 0.0);
+        assert_eq!(quiet[41], 0.0);
         assert!(!animation_active(&state, false));
     }
 }

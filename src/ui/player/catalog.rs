@@ -18,7 +18,9 @@ use crate::{
     },
 };
 
-const ROW: f32 = 36.0;
+fn row_height() -> f32 {
+    (36.0 * crate::ui::theme::font_scale()).round().max(30.0)
+}
 const UNKNOWN_ARTIST: &str = "Неизвестный артист";
 const UNKNOWN_ALBUM: &str = "Без альбома";
 
@@ -616,7 +618,7 @@ impl Player {
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical()
             .id_salt("group-list")
-            .show_rows(ui, ROW, groups.len(), |ui, rows| {
+            .show_rows(ui, row_height(), groups.len(), |ui, rows| {
                 for index in rows {
                     let (name, count) = &groups[index];
                     if list_line(ui, p, name, &format!("{}  ›", track_count(*count)), false) {
@@ -658,7 +660,7 @@ impl Player {
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical().id_salt("playlists").show_rows(
             ui,
-            ROW,
+            row_height(),
             self.catalog.playlists.len(),
             |ui, rows| {
                 for index in rows {
@@ -727,7 +729,8 @@ impl Player {
 }
 
 fn list_line(ui: &mut Ui, p: Palette, name: &str, details: &str, selected: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), row_height()), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     if selected || response.hovered() {
         ui.painter()
@@ -762,34 +765,43 @@ enum Cell {
 }
 
 fn table_cells(width: f32) -> Vec<(Cell, f32)> {
-    let mut cells = vec![(Cell::Sort(Sort::Order, "№"), 34.0), (Cell::Favorite, 28.0)];
+    let fs = crate::ui::theme::font_scale().max(1.0);
+    let num_w = (34.0 * fs).round();
+    let fav_w = (28.0 * fs).round();
+    let artist_w = (108.0 * fs).round();
+    let album_w = (122.0 * fs).round();
+    let year_w = (49.0 * fs).round();
+    let time_w = (64.0 * fs).round();
+    let format_w = (88.0 * fs).round();
+    let info_w = (32.0 * fs).round();
+    let mut cells = vec![(Cell::Sort(Sort::Order, "№"), num_w), (Cell::Favorite, fav_w)];
     let artist = width >= 370.0;
     let album = width >= 550.0;
     let year = width >= 675.0;
     let format = width >= 810.0;
-    let fixed = 158.0
-        + 108.0 * f32::from(artist)
-        + 122.0 * f32::from(album)
-        + 49.0 * f32::from(year)
-        + 88.0 * f32::from(format);
+    let fixed = (num_w + fav_w + time_w + info_w)
+        + artist_w * f32::from(artist)
+        + album_w * f32::from(album)
+        + year_w * f32::from(year)
+        + format_w * f32::from(format);
     cells.push((
         Cell::Sort(Sort::Title, "НАЗВАНИЕ"),
         (width - fixed).max(34.0),
     ));
     if artist {
-        cells.push((Cell::Sort(Sort::Artist, "АРТИСТ"), 108.0));
+        cells.push((Cell::Sort(Sort::Artist, "АРТИСТ"), artist_w));
     }
     if album {
-        cells.push((Cell::Sort(Sort::Album, "АЛЬБОМ"), 122.0));
+        cells.push((Cell::Sort(Sort::Album, "АЛЬБОМ"), album_w));
     }
     if year {
-        cells.push((Cell::Sort(Sort::Year, "ГОД"), 49.0));
+        cells.push((Cell::Sort(Sort::Year, "ГОД"), year_w));
     }
-    cells.push((Cell::Sort(Sort::Time, "ВРЕМЯ"), 64.0));
+    cells.push((Cell::Sort(Sort::Time, "ВРЕМЯ"), time_w));
     if format {
-        cells.push((Cell::Sort(Sort::Format, "ФОРМАТ"), 88.0));
+        cells.push((Cell::Sort(Sort::Format, "ФОРМАТ"), format_w));
     }
-    cells.push((Cell::Info, 32.0));
+    cells.push((Cell::Info, info_w));
     cells
 }
 
@@ -875,7 +887,7 @@ impl Player {
                 .id_salt("catalog-table")
                 .max_height(height)
                 .auto_shrink([false, false])
-                .show_rows(ui, ROW, count, |ui, rows| {
+                .show_rows(ui, row_height(), count, |ui, rows| {
                     for index in rows {
                         ui.push_id(index, |ui| self.catalog_row(ui, p, &cells, index));
                     }
@@ -891,7 +903,8 @@ impl Player {
 
     fn catalog_row(&mut self, ui: &mut Ui, p: Palette, cells: &[(Cell, f32)], index: usize) {
         let path = self.layout.catalog.rows[index].clone();
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+        let (rect, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), row_height()), Sense::hover());
         let selected = self.layout.catalog.chosen.contains(&index);
         let current = self.state.queue.get(self.state.track) == Some(&path);
         let favorite = self.catalog.favorites.contains(&path);
@@ -1088,12 +1101,15 @@ impl Player {
                 .id_salt("queue-list")
                 .max_height(height)
                 .auto_shrink([false, false])
-                .show_rows(ui, ROW, count, |ui, rows| {
+                .show_rows(ui, row_height(), count, |ui, rows| {
                     for row in rows {
                         let index = self.queue_index(row);
                         let path = &self.state.queue[index];
                         let (rect, _) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+                            ui.allocate_exact_size(
+                                vec2(ui.available_width(), row_height()),
+                                Sense::hover(),
+                            );
                         let (body, remove) = rect.split_left_right_at_x(rect.right() - 25.0);
                         let id = ui.scope_id().with(("queue", index));
                         let response = ui.interact(body, id, Sense::click_and_drag());
@@ -1307,7 +1323,7 @@ impl Player {
         egui::ScrollArea::vertical()
             .id_salt(&folder.path)
             .max_height(height)
-            .show_rows(ui, ROW, folder.entries.len(), |ui, rows| {
+            .show_rows(ui, row_height(), folder.entries.len(), |ui, rows| {
                 for index in rows {
                     let path = &folder.entries[index];
                     let name = path

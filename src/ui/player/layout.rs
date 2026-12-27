@@ -4,7 +4,7 @@ use std::{
 };
 
 use eframe::egui::{
-    self, Align, Align2, Event, FontId, Key, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
+    self, Align, Align2, Event, Key, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
 };
 use pslsvt_snd::audio::RepeatMode;
 
@@ -26,8 +26,14 @@ use super::{
     },
 };
 
-const TOP: f32 = 46.0;
-const BAR: f32 = 74.0;
+fn top_height() -> f32 {
+    (46.0 * theme::font_scale().clamp(1.0, 1.30)).round()
+}
+
+fn bar_height() -> f32 {
+    (74.0 * theme::font_scale().clamp(1.0, 1.25)).round()
+}
+
 const SEARCH: &str = "library-search";
 
 #[path = "catalog.rs"]
@@ -51,7 +57,8 @@ pub(super) struct Layout {
     pub(super) now: bool,
     pub(super) focus: bool,
     pub(super) applied_font: crate::persist::FontChoice,
-    applied_theme: Option<(usize, bool)>,
+    applied_theme: Option<(usize, bool, u8)>,
+    ambient: super::ambient::AmbientField,
     scene_color: Option<egui::Color32>,
     pub(super) eq_open: bool,
     side: bool,
@@ -114,11 +121,21 @@ impl Player {
             self.focus_page(ui, p, screen);
             return;
         }
-        if self.layout.applied_theme != Some((self.state.palette, false)) {
-            theme::apply(&ctx, p);
-            self.layout.applied_theme = Some((self.state.palette, false));
+        if self.layout.applied_theme
+            != Some((self.state.palette, false, self.state.appearance.font_scale))
+        {
+            theme::apply(&ctx, p, self.state.appearance.font_scale);
+            self.layout.applied_theme =
+                Some((self.state.palette, false, self.state.appearance.font_scale));
         }
         ui.set_style(ctx.global_style());
+        let pointer = ctx.pointer_latest_pos();
+        let cursor = self.layout.ambient.smoothed_cursor(screen, pointer);
+        let audio_energy = if self.playing && !self.spectrum.bands.is_empty() {
+            self.spectrum.bands.iter().sum::<f32>() / self.spectrum.bands.len() as f32
+        } else {
+            0.0
+        };
         let optics = self.effects.as_ref().map(|effects| {
             let data = EffectFrame::new(
                 &self.state,
@@ -127,20 +144,30 @@ impl Player {
                 ctx.pixels_per_point(),
                 self.animation_start.elapsed().as_secs_f32(),
                 self.layout.now,
+                cursor,
                 &self.spectrum.bands,
             );
             effects.background(&ctx, screen, &data);
             data
         });
+        let bg_painter = ctx.layer_painter(egui::LayerId::background());
+        if optics.is_none() {
+            bg_painter.rect_filled(screen, 0.0, p.bg);
+        }
+        self.layout.ambient.step_and_paint(
+            &bg_painter,
+            screen,
+            &self.state,
+            p,
+            self.layout.now,
+            pointer,
+            audio_energy,
+        );
         let mut shell = p;
+        let panel_opacity = if p.is_light { 0.88 } else { 0.84 };
         if optics.is_some() {
-            let opacity = if !self.layout.now && self.state.library_rain == LibraryRain::Quiet {
-                0.92
-            } else {
-                0.82
-            };
-            shell.pan = p.pan.gamma_multiply(opacity);
-            shell.bg = p.bg.gamma_multiply(opacity);
+            shell.pan = p.pan.gamma_multiply(panel_opacity);
+            shell.bg = p.bg.gamma_multiply(panel_opacity);
         }
         let width = screen.width();
         let wide_side = width >= 880.0;
@@ -171,12 +198,14 @@ impl Player {
             self.layout.queue = false;
         }
 
+        let top = top_height();
+        let bar = bar_height();
         egui::Panel::top("top")
-            .exact_size(TOP)
+            .exact_size(top)
             .frame(panel(shell, 12, 0))
             .show(ui, |ui| self.top(ui, p, width));
         egui::Panel::bottom("bar")
-            .exact_size(BAR)
+            .exact_size(bar)
             .frame(panel(shell, 0, 0))
             .show(ui, |ui| self.bar(ui, p, width));
 
@@ -247,10 +276,19 @@ impl Player {
                 });
         }
         let margin = if wide_queue { 22 } else { 14 };
+        let central_fill = if self.layout.now {
+            egui::Color32::TRANSPARENT
+        } else {
+            p.bg.gamma_multiply(match self.state.library_rain {
+                LibraryRain::Full => 0.30,
+                LibraryRain::Quiet => 0.50,
+                LibraryRain::Off => 0.88,
+            })
+        };
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
-                    .fill(shell.bg)
+                    .fill(central_fill)
                     .inner_margin(egui::Margin::symmetric(margin, 18)),
             )
             .show(ui, |ui| {
@@ -261,7 +299,7 @@ impl Player {
                 }
             });
 
-        let middle = rect_between(screen, TOP, BAR);
+        let middle = rect_between(screen, top, bar);
         if wide_side
             && !self.layout.settings
             && !self.layout.eq_open
@@ -545,7 +583,7 @@ impl Player {
     }
 
     fn top(&mut self, ui: &mut Ui, p: Palette, width: f32) {
-        ui.set_height(TOP - 1.0);
+        ui.set_height(top_height() - 1.0);
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = if width < 880.0 { 8.0 } else { 12.0 };
             if width < 880.0
@@ -577,7 +615,7 @@ impl Player {
                 vec2(search_width, 27.0),
                 egui::TextEdit::singleline(&mut self.layout.search)
                     .id(egui::Id::unique(SEARCH))
-                    .font(FontId::monospace(11.0))
+                    .font(theme::mono_font(11.0))
                     .hint_text("ПОИСК ПО БИБЛИОТЕКЕ…"),
             );
             if clock {
@@ -672,7 +710,7 @@ impl Player {
                     rect.min + vec2(10.0, 6.0),
                     Align2::LEFT_TOP,
                     "Все треки",
-                    FontId::monospace(12.0),
+                    theme::mono_font(12.0),
                     if active { p.acc_ink } else { p.hi },
                 );
                 ui.painter().text(
@@ -909,9 +947,12 @@ impl Player {
         p.fg = p.acc.lerp_to_gamma(egui::Color32::WHITE, 0.55);
         p.hi = egui::Color32::from_rgb(246, 245, 255);
         p.dim = p.fg.gamma_multiply(0.78);
-        if self.layout.applied_theme != Some((self.state.palette, true)) {
-            theme::apply(&ctx, p);
-            self.layout.applied_theme = Some((self.state.palette, true));
+        if self.layout.applied_theme
+            != Some((self.state.palette, true, self.state.appearance.font_scale))
+        {
+            theme::apply(&ctx, p, self.state.appearance.font_scale);
+            self.layout.applied_theme =
+                Some((self.state.palette, true, self.state.appearance.font_scale));
         }
         ui.set_style(ctx.global_style());
         if let Some(effects) = &self.effects {
@@ -1030,7 +1071,9 @@ impl Player {
                     }
                 });
                 ui.add_space(12.0);
-                panel(p, 16, 16)
+                let mut card_shell = p;
+                card_shell.pan = p.pan.gamma_multiply(if p.is_light { 0.88 } else { 0.84 });
+                panel(card_shell, 16, 16)
                     .shadow(depth_shadow(p, self.state.appearance.depth, false))
                     .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -1197,7 +1240,11 @@ impl Player {
         egui::Frame::NONE
             .inner_margin(egui::Margin::symmetric(horizontal_margin, 0))
             .show(ui, |ui| {
-                let row_height = if seek_below { 53.0 } else { BAR };
+                let row_height = if seek_below {
+                    (53.0 * theme::font_scale().clamp(1.0, 1.25)).round()
+                } else {
+                    bar_height()
+                };
                 ui.allocate_ui_with_layout(
                     vec2(ui.available_width(), row_height),
                     egui::Layout::left_to_right(Align::Center),
@@ -1415,8 +1462,9 @@ impl Player {
     }
 
     fn settings(&mut self, ctx: &egui::Context, p: Palette, screen: Rect, progress: f32) {
-        let mut middle = rect_between(screen, TOP, BAR);
-        middle.min.x = (middle.right() - 440.0).max(middle.left());
+        let mut middle = rect_between(screen, top_height(), bar_height());
+        let drawer_w = (440.0 * theme::font_scale().clamp(1.0, 1.22)).round();
+        middle.min.x = (middle.right() - drawer_w).max(middle.left());
         middle = middle.translate(vec2(middle.width() * (1.0 - progress), 0.0));
         drawer(ctx, "settings-drawer", middle, panel(p, 18, 16), |ui| {
             ui.allocate_ui_with_layout(
@@ -1491,6 +1539,7 @@ impl Player {
                         self.state.panels = crate::persist::Panels::default();
                         self.state.appearance.interface_font =
                             crate::persist::FontChoice::default();
+                        self.state.appearance.font_scale = 100;
                         self.state.appearance.depth = DepthLevel::default();
                         self.state.appearance.taskbar_widget = false;
                         self.state.appearance.widget_position = None;
@@ -1502,6 +1551,30 @@ impl Player {
                         "Шрифт интерфейса",
                         &mut self.state.appearance.interface_font,
                     );
+                    label(ui, p, "Размер шрифта", 12.0);
+                    let prev_scale = self.state.appearance.font_scale;
+                    self.dirty |= segmented(
+                        ui,
+                        p,
+                        &[
+                            ("85%", 85),
+                            ("100%", 100),
+                            ("115%", 115),
+                            ("130%", 130),
+                            ("150%", 150),
+                        ],
+                        &mut self.state.appearance.font_scale,
+                    );
+                    self.dirty |= ui
+                        .add(
+                            egui::Slider::new(&mut self.state.appearance.font_scale, 80..=150)
+                                .step_by(5.0)
+                                .suffix("%"),
+                        )
+                        .changed();
+                    if self.state.appearance.font_scale != prev_scale {
+                        ctx.request_repaint();
+                    }
                     label(ui, p, "Глубина и объём панелей", 12.0);
                     self.dirty |= segmented(
                         ui,
@@ -1557,7 +1630,7 @@ impl Player {
                             }
                         });
                     self.dirty |= current != self.state.background_spectrum;
-                    label(ui, p, "ДОЖДЬ В БИБЛИОТЕКЕ", 12.0);
+                    label(ui, p, "ФОН В БИБЛИОТЕКЕ", 12.0);
                     self.dirty |= segmented(
                         ui,
                         p,
@@ -1711,7 +1784,7 @@ impl Player {
         egui::Area::new(egui::Id::unique("volume-osd"))
             .order(egui::Order::Tooltip)
             .interactable(false)
-            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -BAR - 22.0))
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -bar_height() - 22.0))
             .show(ctx, |ui| {
                 panel(p, 14, 10)
                     .shadow(depth_shadow(p, self.state.appearance.depth, true))
@@ -1744,7 +1817,7 @@ impl Player {
             .order(egui::Order::Tooltip)
             .interactable(false)
             .pivot(egui::Align2::LEFT_BOTTOM)
-            .fixed_pos(pos2(screen.left() + 22.0, screen.bottom() - BAR - 18.0));
+            .fixed_pos(pos2(screen.left() + 22.0, screen.bottom() - bar_height() - 18.0));
         toast.show(ctx, |ui| {
             egui::Frame::NONE
                 .fill(p.pan)

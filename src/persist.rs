@@ -51,6 +51,38 @@ pub enum DepthLevel {
     Deep,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum AmbientMode {
+    #[default]
+    Ant,
+    Relief,
+    Isolines,
+    Caravan,
+    Depth,
+    Joints,
+    Waves,
+    Tapestry,
+    Rain,
+    Static,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum AmbientColorMode {
+    Mono,
+    #[default]
+    Accent,
+    Duotone,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum NoiseMode {
+    Snow,
+    Film,
+    #[default]
+    Both,
+    Off,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct GlyphStyle {
@@ -97,6 +129,7 @@ impl Default for CoverStyle {
 #[serde(default)]
 pub struct Appearance {
     pub interface_font: FontChoice,
+    pub font_scale: u8,
     pub depth: DepthLevel,
     pub glyphs: GlyphStyle,
     pub cover: CoverStyle,
@@ -109,6 +142,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             interface_font: FontChoice::Arisetsu,
+            font_scale: 100,
             depth: DepthLevel::Deep,
             glyphs: GlyphStyle::default(),
             cover: CoverStyle::default(),
@@ -163,20 +197,24 @@ pub enum RainSet {
 pub struct Optics {
     pub glow: f32,
     pub glitch: bool,
+    pub ambient_mode: AmbientMode,
+    pub ambient_color: AmbientColorMode,
+    pub ambient_opacity: u8,
+    pub ambient_contrast: u8,
+    pub ambient_weight: f32,
+    pub ambient_density: u8,
+    pub ambient_speed: f32,
+    pub glyph_drift: bool,
     pub grid: bool,
-    pub rain: bool,
+    pub grid_pitch: u16,
+    pub grid_alpha: u8,
     pub rain_set: RainSet,
-    pub rain_speed: u8,
-    pub rain_density: u8,
-    pub rain_brightness: u8,
-    pub rain_trail: u8,
+    pub noise_mode: NoiseMode,
+    pub noise_intensity: u8,
     pub scan: f32,
-    pub grain: bool,
     pub vignette: bool,
-    pub retrace: bool,
     pub rays: bool,
     pub creases: bool,
-    pub film: u8,
     pub bands: u8,
     pub fps: u8,
     pub gravity: f32,
@@ -192,20 +230,24 @@ impl Default for Optics {
         Self {
             glow: 5.0,
             glitch: true,
+            ambient_mode: AmbientMode::Ant,
+            ambient_color: AmbientColorMode::Accent,
+            ambient_opacity: 82,
+            ambient_contrast: 115,
+            ambient_weight: 1.5,
+            ambient_density: 100,
+            ambient_speed: 1.0,
+            glyph_drift: false,
             grid: true,
-            rain: true,
+            grid_pitch: 64,
+            grid_alpha: 26,
             rain_set: RainSet::Mixed,
-            rain_speed: 9,
-            rain_density: 85,
-            rain_brightness: 100,
-            rain_trail: 12,
+            noise_mode: NoiseMode::Both,
+            noise_intensity: 4,
             scan: 1.0,
-            grain: true,
             vignette: true,
-            retrace: true,
             rays: true,
             creases: true,
-            film: 1,
             bands: spectrum.bands,
             fps: spectrum.fps,
             gravity: spectrum.gravity,
@@ -231,12 +273,18 @@ impl Optics {
 
     fn clamp(&mut self) {
         self.glow = self.glow.clamp(0.0, 14.0);
-        self.rain_speed = self.rain_speed.clamp(1, 20);
-        self.rain_density = self.rain_density.clamp(10, 100);
-        self.rain_brightness = self.rain_brightness.clamp(20, 100);
-        self.rain_trail = self.rain_trail.clamp(4, 26);
+        self.ambient_opacity = self.ambient_opacity.min(100);
+        self.ambient_contrast = self.ambient_contrast.clamp(50, 180);
+        self.ambient_weight = self.ambient_weight.clamp(0.6, 3.0);
+        self.ambient_density = self.ambient_density.clamp(30, 180);
+        self.ambient_speed = self.ambient_speed.clamp(0.2, 2.5);
+        self.grid_pitch = match self.grid_pitch {
+            48 | 64 | 96 => self.grid_pitch,
+            _ => 64,
+        };
+        self.grid_alpha = self.grid_alpha.min(100);
+        self.noise_intensity = self.noise_intensity.min(25);
         self.scan = self.scan.clamp(0.0, 2.0);
-        self.film = self.film.min(100);
         self.bands = self.bands.clamp(16, 64);
         self.fps = self.fps.clamp(10, 120);
         self.gravity = self.gravity.clamp(0.0, 200.0);
@@ -358,6 +406,7 @@ fn decode(data: &[u8]) -> io::Result<PlayerState> {
     state.normalize_preamp = state.normalize_preamp.clamp(-6.0, 6.0);
     state.optics.clamp();
     let appearance = &mut state.appearance;
+    appearance.font_scale = appearance.font_scale.clamp(80, 150);
     appearance.cover.matrix = if appearance.cover.matrix == 4 { 4 } else { 8 };
     appearance.cover.tones = if appearance.cover.tones == 3 { 3 } else { 5 };
     appearance.cover.resolution = appearance.cover.resolution.clamp(48, 480);
@@ -456,7 +505,9 @@ mod tests {
 
     #[test]
     fn old_config_keeps_user_settings_and_defaults_new_features() -> io::Result<()> {
-        let state = decode(br#"{"queue":["old.wav"],"track":99,"position":7.5,"volume":0.42}"#)?;
+        let state = decode(
+            br#"{"queue":["old.wav"],"track":99,"position":7.5,"volume":0.42,"optics":{"retrace":true,"grain":true,"film":15,"rain":true}}"#,
+        )?;
         assert_eq!(state.queue, [PathBuf::from("old.wav")]);
         assert_eq!(state.queue_start, 0);
         assert_eq!(state.track, 0);
@@ -464,10 +515,16 @@ mod tests {
         assert_eq!(state.volume, 0.42);
         assert_eq!(state.repeat, RepeatMode::Off);
         assert_eq!(state.optics.bands, 40);
+        assert_eq!(state.optics.ambient_mode, AmbientMode::Ant);
+        assert_eq!(state.optics.ambient_color, AmbientColorMode::Accent);
+        assert_eq!(state.optics.noise_mode, NoiseMode::Both);
+        assert_eq!(state.optics.noise_intensity, 4);
+        assert_eq!(state.optics.grid_pitch, 64);
         assert!(state.optics.rays);
         assert!(state.optics.creases);
         assert!(state.appearance.cover.xerox_light);
         assert_eq!(state.appearance.depth, DepthLevel::Deep);
+        assert_eq!(state.appearance.font_scale, 100);
         Ok(())
     }
 
@@ -477,11 +534,22 @@ mod tests {
             decode(b"{").err().map(|error| error.kind()),
             Some(io::ErrorKind::UnexpectedEof)
         );
-        let state = decode(br#"{"volume":5,"position":-1,"optics":{"fps":0,"bands":100}}"#)?;
+        let state = decode(
+            br#"{"volume":5,"position":-1,"appearance":{"font_scale":220},"optics":{"fps":0,"bands":100,"ambient_opacity":180,"ambient_contrast":10,"ambient_weight":9.0,"ambient_density":250,"ambient_speed":8.0,"grid_pitch":72,"grid_alpha":150,"noise_intensity":99}}"#,
+        )?;
         assert_eq!(state.volume, 1.0);
         assert_eq!(state.position, 0.0);
+        assert_eq!(state.appearance.font_scale, 150);
         assert_eq!(state.optics.fps, 10);
         assert_eq!(state.optics.bands, 64);
+        assert_eq!(state.optics.ambient_opacity, 100);
+        assert_eq!(state.optics.ambient_contrast, 50);
+        assert_eq!(state.optics.ambient_weight, 3.0);
+        assert_eq!(state.optics.ambient_density, 180);
+        assert_eq!(state.optics.ambient_speed, 2.5);
+        assert_eq!(state.optics.grid_pitch, 64);
+        assert_eq!(state.optics.grid_alpha, 100);
+        assert_eq!(state.optics.noise_intensity, 25);
         Ok(())
     }
 }

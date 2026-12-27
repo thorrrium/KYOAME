@@ -12,6 +12,7 @@ use crate::{
     persist::{self, PlayerState},
 };
 
+mod ambient;
 mod clock;
 mod controller;
 mod effects;
@@ -66,11 +67,18 @@ pub struct Player {
 
 impl Player {
     pub fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>) -> Self {
-        theme::apply(&cc.egui_ctx, theme::PALETTES[0]);
         let (state, config_error) = match persist::load() {
             Ok(state) => (state, None),
             Err(error) => (PlayerState::default(), Some(error)),
         };
+        theme::apply(
+            &cc.egui_ctx,
+            theme::PALETTES
+                .get(state.palette)
+                .copied()
+                .unwrap_or(theme::PALETTES[0]),
+            state.appearance.font_scale,
+        );
         let mut player = Self::with_state(state);
         player.saver = Some(persist::Saver::new());
         player.layout.applied_font = player.state.appearance.interface_font;

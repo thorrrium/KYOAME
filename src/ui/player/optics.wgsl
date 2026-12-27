@@ -33,51 +33,47 @@ fn glyph(index: u32, uv: vec2<f32>) -> f32 {
 }
 
 fn pooled(index: u32) -> u32 {
-    return u32(data[8].y) + index % max(1u, u32(data[8].z));
+    return u32(data[11].z) + index % max(1u, u32(data[11].w));
 }
 
-fn grid(pixel: vec2<f32>, uv: vec2<f32>) -> f32 {
-    let major = min(pixel.x % 120.0, pixel.y % 120.0);
-    let minor = min(pixel.x % 24.0, pixel.y % 24.0);
-    let offset = abs((pixel + 60.0) % 120.0 - 60.0);
-    let marker = max(offset.x, offset.y) < 4.0 && min(offset.x, offset.y) < 0.7;
-    let mask = 0.35 + 0.65 * min(1.0, length(uv - 0.5) * 1.5);
-    return max(select(0.0, 0.12, minor < 0.75),
-        max(select(0.0, 0.43, major < 0.9), select(0.0, 0.85, marker))) * mask;
-}
+fn engineering_grid(color: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
+    let pitch = max(16.0, data[7].y);
+    let sub = pitch * 0.25;
+    let g_alpha = data[7].z * 0.48;
+    let mono = data[7].w > 0.5;
+    let ink = data[2].rgb;
+    let accent = data[3].rgb;
+    let major_color = select(accent, ink, mono);
 
-fn rain(color: vec3<f32>, pixel: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
-    let column = u32(pixel.x / 19.0);
-    let seed = column * 19u + 67u;
-    if noise(seed) > data[7].y {
-        return color;
+    var out = color;
+
+    let sub_mod = min(pixel.x % sub, pixel.y % sub);
+    if sub_mod < 1.0 {
+        out = mix(out, ink, clamp(g_alpha * 0.24, 0.0, 0.95));
     }
-    let time = data[0].w;
-    let depth = noise(seed + 11u);
-    let cell = mix(15.0, 20.0, depth);
-    let trail = data[7].w;
-    let route = data[0].y + trail * cell + 32.0;
-    let rate = data[8].x * mix(12.0, 37.0, depth);
-    let head = (noise(seed + 27u) * route + rate * time) % route;
-    let along = (head - pixel.y) / cell;
-    if along < 0.0 || along >= trail {
-        return color;
+
+    let major_mod = min(pixel.x % pitch, pixel.y % pitch);
+    if major_mod < 1.0 {
+        out = mix(out, major_color, clamp(g_alpha * 0.52, 0.0, 0.95));
     }
-    let drift = sin(time * 0.27 + noise(seed + 5u) * 7.0) * 4.0;
-    let x = (pixel.x % 19.0 - drift - 9.5) / 16.0 + 0.5;
-    let sample = glyph(pooled(hash(seed + 3u * u32(along) + u32(head / cell))),
-        vec2(x, 1.0 - fract(along)));
-    let hue = noise(seed + 108u);
-    let tint = select(select(data[3].rgb, data[4].rgb, hue < 0.27), data[6].rgb, hue < 0.07);
-    let head_cell = along < 1.0;
-    let edge = 0.42 + abs(uv.x - 0.5) * 1.16;
-    let strength = select(0.40, 0.90, head_cell) * pow(1.0 - along / trail, 0.78)
-        * edge * mix(0.4, 1.0, depth) * data[7].z;
-    return mix(color, select(tint, data[5].rgb, head_cell), sample * strength);
+
+    let nearest = round(pixel / pitch) * pitch;
+    let cursor = data[8].xy;
+    let dist_cursor = length(nearest - cursor);
+    let near = clamp(1.0 - dist_cursor / 210.0, 0.0, 1.0);
+    let tick = select(2.5, 3.0 + near * 3.2, near > 0.12);
+    let delta = abs(pixel - nearest);
+    let on_cross = (delta.x <= tick && delta.y < 0.8) || (delta.y <= tick && delta.x < 0.8);
+    if on_cross {
+        let cross_color = select(ink, accent, near > 0.12);
+        let cross_alpha = select(g_alpha * 0.85, min(0.95, g_alpha + near * 0.68), near > 0.12);
+        out = mix(out, cross_color, clamp(cross_alpha, 0.0, 0.95));
+    }
+    return out;
 }
 
 fn spectrum(color: vec3<f32>, pixel: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
-    let depth = data[0].y * data[8].w;
+    let depth = data[0].y * data[8].z;
     let count = u32(data[9].x);
     let y = data[0].y - pixel.y;
     if count == 0u || y >= depth || depth <= 0.0 {
@@ -132,15 +128,15 @@ fn focus_fog(uv: vec2<f32>) -> vec3<f32> {
 }
 
 fn light_rays(uv: vec2<f32>, time: f32) -> f32 {
-    let origin = vec2(0.76, -0.18);
+    let origin = vec2(0.16, -0.18);
     let delta = uv - origin;
     let angle = atan2(delta.y, delta.x);
     let dist = length(delta);
-    let wave = 0.5 + 0.5 * sin(angle * 11.0 + time * 0.22);
-    let wave2 = 0.5 + 0.5 * sin(angle * 5.0 - time * 0.11);
+    let wave = 0.5 + 0.5 * sin(angle * 11.0 + time * 0.18);
+    let wave2 = 0.5 + 0.5 * sin(angle * 5.0 - time * 0.09);
     let beam = pow(wave * 0.65 + wave2 * 0.35, 2.6);
-    let falloff = (1.0 - smoothstep(0.10, 1.15, dist)) * (1.0 - smoothstep(0.0, 0.92, uv.y));
-    return beam * falloff * 0.13;
+    let falloff = (1.0 - smoothstep(0.08, 1.25, dist)) * (1.0 - smoothstep(0.0, 0.94, uv.y));
+    return beam * falloff * 0.14;
 }
 
 fn paper_creases(color: vec3<f32>, uv: vec2<f32>, pixel: vec2<f32>) -> vec3<f32> {
@@ -151,9 +147,9 @@ fn paper_creases(color: vec3<f32>, uv: vec2<f32>, pixel: vec2<f32>) -> vec3<f32>
     let fold_v = exp(-vx * 0.28) * 0.085;
     let fold_v2 = exp(-vx2 * 0.36) * 0.045;
     let fold_h = exp(-hy * 0.26) * 0.075;
-    let ridge_v = select(0.0, 0.055, pixel.x > data[0].x * 0.50 && vx < 1.5);
+    let ridge_v = select(0.0, 0.058, pixel.x > data[0].x * 0.50 && vx < 1.5);
     let ridge_h = select(0.0, 0.050, pixel.y > data[0].y * 0.44 && hy < 1.5);
-    let shade = (fold_v + fold_v2 + fold_h);
+    let shade = fold_v + fold_v2 + fold_h;
     out = out * (1.0 - shade) + vec3(ridge_v + ridge_h);
     let edge = smoothstep(0.45, 1.05, length((uv - 0.5) * 1.65));
     return out * (1.0 - edge * 0.065);
@@ -165,23 +161,33 @@ fn background(input: Vertex) -> @location(0) vec4<f32> {
         return vec4(focus_fog(input.uv), 1.0);
     }
     let pixel = input.uv * data[0].xy;
-    let is_light = data[11].x > 0.5;
-    let rays_on = data[11].y > 0.5;
-    let creases_on = data[11].z > 0.5;
+    let is_light = data[10].w > 0.5;
+    let rays_on = data[11].x > 0.5;
+    let creases_on = data[11].y > 0.5;
     var color = data[1].rgb;
+
+    // Subtle atmospheric horizon depth veil matching ARISETSU-G.
+    let horizon = smoothstep(0.55, 1.0, input.uv.y);
+    let veil_tint = select(vec3(0.0), vec3(0.059, 0.094, 0.149), is_light);
+    color = mix(color, veil_tint, horizon * select(0.26, 0.05, is_light));
+
+    // Volumetric diagonal light shafts (dark mode) + cursor-following overhead ambient spotlight.
     if !is_light && rays_on {
         color = color + data[3].rgb * light_rays(input.uv, data[0].w);
     }
-    if data[7].x > 0.5 {
-        let grid_alpha = select(1.0, 0.55, is_light);
-        color = mix(color, data[2].rgb, grid(pixel, input.uv) * grid_alpha);
+    let spot_dist = length(pixel - data[8].xy);
+    let spot = pow(clamp(1.0 - spot_dist / 440.0, 0.0, 1.0), 1.8);
+    color = color + data[3].rgb * spot * select(0.09, 0.03, is_light);
+
+    // Calibrated engineering drafting grid with cursor-lit registration crosshairs.
+    if data[7].x > 0.5 && data[7].z > 0.0 {
+        color = engineering_grid(color, pixel);
     }
+
     if is_light && creases_on {
         color = paper_creases(color, input.uv, pixel);
     }
-    if data[7].z > 0.0 {
-        color = rain(color, pixel, input.uv);
-    }
+
     color = spectrum(color, pixel, input.uv);
     return vec4(color, 1.0);
 }
@@ -195,49 +201,89 @@ fn over(under: vec4<f32>, color: vec3<f32>, opacity: f32) -> vec4<f32> {
 fn overlay(input: Vertex) -> @location(0) vec4<f32> {
     let px = vec2<u32>(input.uv * data[0].xy * data[0].z);
     let time = data[0].w;
+    let is_light = data[10].w > 0.5;
     let noir = vec3(0.0);
-    let white = vec3(1.0);
     var result = vec4(0.0);
-    if data[9].z > 0.0 && px.y % 3u == 0u {
-        result = over(result, noir, data[9].z);
+
+    // Theme-tinted subtle scanlines matching ARISETSU-G (~5.5% dark, ~4% light at scan=1.0).
+    let scan = data[9].z;
+    if scan > 0.0 && px.y % 3u == 0u {
+        let scan_tint = select(mix(noir, data[3].rgb, 0.20), noir, is_light);
+        let scan_alpha = scan * select(0.55, 0.40, is_light);
+        result = over(result, scan_tint, scan_alpha);
     }
-    if data[9].w > 0.0 {
-        let grain = noise(px.x * 181u + px.y * 2399u + u32(time * 12.0) * 4099u);
-        result = over(result, vec3(grain), data[9].w);
+
+    // Reworked ARISETSU-G noise system: 0=Off, 1=Snow, 2=Film, 3=Both.
+    let mode = u32(round(data[9].w));
+    let intensity = data[10].y;
+    if mode > 0u && intensity > 0.0 {
+        let aspect = max(0.5, data[0].x / max(data[0].y, 1.0));
+        let grid_h = 180.0;
+        let grid_w = round(grid_h * aspect);
+        let cell = vec2<u32>(input.uv * vec2(grid_w, grid_h));
+        let frame = u32(time * 10.5);
+
+        if mode == 2u || mode == 3u {
+            let v = noise(cell.x * 181u + cell.y * 2399u + frame * 4099u);
+            if is_light {
+                let dark_v = max(0.0, (v - 0.52) * 2.08);
+                let k = select(1.25, 0.90, mode == 3u);
+                result = over(result, vec3(0.08, 0.09, 0.12), intensity * k * dark_v);
+            } else {
+                let k = select(1.15, 0.85, mode == 3u);
+                result = over(result, vec3(v), intensity * k * (0.45 + 0.55 * v));
+            }
+            // Occasional 1px vertical analog micro-scratch.
+            if noise(frame * 313u + 7u) > 0.82 {
+                let scratch_x = hash(frame * 97u + 13u) % u32(max(grid_w, 1.0));
+                if cell.x == scratch_x {
+                    let scratch_col = select(vec3(1.0), vec3(0.08), is_light);
+                    result = over(result, scratch_col, intensity * 1.4);
+                }
+            }
+        }
+
+        if mode == 1u {
+            let r = noise(cell.x * 353u + cell.y * 4127u + frame * 7919u);
+            if r > 0.89 {
+                let fleck = select(vec3(0.96), vec3(0.14), is_light);
+                result = over(result, fleck, intensity * 1.65);
+            } else if r < 0.06 {
+                let fleck = select(vec3(0.05), vec3(0.47), is_light);
+                result = over(result, fleck, intensity * 1.15);
+            }
+        }
+
+        if mode == 1u || mode == 3u {
+            // Drifting CRT snow particles in 24x24 virtual tiles.
+            let tile = cell / 24u;
+            let local = cell % 24u;
+            let tseed = tile.x * 743u + tile.y * 37897u + 19u;
+            let speed = max(0.2, data[8].w);
+            let drift_y = u32(f32(hash(tseed) % 24u) + time * (4.0 + noise(tseed + 1u) * 8.0) * speed) % 24u;
+            let sway = i32(round(sin(time * 0.9 + noise(tseed + 2u) * 6.2831853) * 2.0));
+            let base_x = i32(hash(tseed + 3u) % 24u);
+            let drift_x = u32(((base_x + sway) % 24 + 24) % 24);
+            let large = noise(tseed + 4u) > 0.72;
+            let dx = i32(local.x) - i32(drift_x);
+            let dy = i32(local.y) - i32(drift_y);
+            let hit = (dx == 0 && dy == 0) || (large && dx >= 0 && dx <= 1 && dy >= 0 && dy <= 1);
+            if hit {
+                let snow_col = select(vec3(0.95, 0.97, 1.0), vec3(0.08, 0.09, 0.11), is_light);
+                result = over(result, snow_col, intensity * 1.85);
+            }
+        }
     }
+
+    // Soft radial vignette.
     if data[10].x > 0.5 {
         let radius = length((input.uv - 0.5) * 2.0);
-        let vig_strength = select(0.40, 0.16, data[11].x > 0.5);
+        let vig_strength = select(0.38, 0.15, is_light);
         result = over(result, noir, vig_strength * smoothstep(0.55, 1.25, radius));
     }
-    if data[10].y > 0.5 {
-        let y = fract(time / 13.0) * 1.45 - 0.20;
-        let stripe = 1.0 - smoothstep(0.0, 0.06, abs(input.uv.y - y));
-        result = over(result, white, 0.10 * stripe);
-    }
-    let film = data[10].z;
-    if film > 0.0 {
-        let frame = u32(time * 24.0);
-        result = over(result, noir, film * 0.04 * (0.4 + noise(frame + 91u)));
-        let width = data[0].x * data[0].z;
-        for (var i = 0u; i < 3u; i++) {
-            let travel = fract(noise(81u + i) + time * (0.004 + f32(i) * 0.007));
-            if abs(f32(px.x) - travel * width) < 0.75 {
-                result = over(result, mix(noir, vec3(1.0, 0.95, 0.85), f32(i % 2u)),
-                    film * (0.16 + noise(frame + 82u + i) * 0.51));
-            }
-        }
-        let tile = px / 48u;
-        let seed = tile.x * 743u + tile.y * 37897u + frame * 821u;
-        if noise(seed) < 0.02 + film * 0.07 {
-            let point = vec2<u32>(hash(seed + 1u) % 47u, hash(seed + 2u) % 47u);
-            let position = vec2<i32>(px % 48u) - vec2<i32>(point);
-            if all(abs(position) <= vec2(1)) {
-                result = over(result, select(noir, white, noise(seed + 3u) > 0.4), 0.65 * film);
-            }
-        }
-    }
-    let glitch = data[10].w;
+
+    // Transition glitch burst.
+    let glitch = data[10].z;
     if glitch > 0.0 {
         let stripe = px.y / 7u;
         let seed = stripe * 1499u + u32(time * 42.0) * 811u;

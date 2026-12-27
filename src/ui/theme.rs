@@ -1,4 +1,7 @@
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    sync::atomic::{AtomicU32, Ordering},
+};
 
 use eframe::egui::{
     self, Color32, FontData, FontDefinitions, FontFamily, FontId,
@@ -21,10 +24,25 @@ thread_local! {
     static COVER_FONTS: RefCell<Fonts> = RefCell::new(Fonts::new(TextOptions::default(), fonts()));
 }
 
+static FONT_SCALE_BITS: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+
+pub fn font_scale() -> f32 {
+    f32::from_bits(FONT_SCALE_BITS.load(Ordering::Relaxed))
+}
+
+pub fn set_font_scale(percent: u8) {
+    let factor = f32::from(percent.clamp(80, 150)) / 100.0;
+    FONT_SCALE_BITS.store(factor.to_bits(), Ordering::Relaxed);
+}
+
+pub fn scaled_size(base: f32) -> f32 {
+    (base * font_scale()).round().max(7.0)
+}
+
 pub fn rasterize_glyph(glyph: &str) -> [u8; covers::BYTES] {
     COVER_FONTS.with_borrow_mut(|fonts| {
         fonts.begin_pass(TextOptions::default(), Default::default());
-        let font = label_font(48.0);
+        let font = raw_label_font(48.0);
         let glyph = if glyph.chars().all(|ch| fonts.has_glyph(&font, ch)) {
             glyph
         } else {
@@ -210,15 +228,32 @@ pub fn glyph_font(size: f32, choice: FontChoice) -> FontId {
     FontId::new(size, FontFamily::Name(family.into()))
 }
 
-pub fn label_font(size: f32) -> FontId {
+pub fn raw_label_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("dot".into()))
 }
 
-pub fn pixel_font(size: f32) -> FontId {
+pub fn raw_pixel_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("pixel".into()))
 }
 
-pub fn apply(ctx: &egui::Context, palette: Palette) {
+pub fn ambient_glyph_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("glyph-dot".into()))
+}
+
+pub fn mono_font(size: f32) -> FontId {
+    FontId::monospace(scaled_size(size))
+}
+
+pub fn label_font(size: f32) -> FontId {
+    raw_label_font(scaled_size(size))
+}
+
+pub fn pixel_font(size: f32) -> FontId {
+    raw_pixel_font(scaled_size(size))
+}
+
+pub fn apply(ctx: &egui::Context, palette: Palette, font_scale_pct: u8) {
+    set_font_scale(font_scale_pct);
     let mut style = (*ctx.global_style()).clone();
     style.visuals = if palette.is_light {
         egui::Visuals::light()
@@ -243,7 +278,13 @@ pub fn apply(ctx: &egui::Context, palette: Palette) {
     style.visuals.warn_fg_color = palette.warn;
     style
         .text_styles
-        .insert(egui::TextStyle::Body, FontId::monospace(12.0));
+        .insert(egui::TextStyle::Small, mono_font(10.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, mono_font(12.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Monospace, mono_font(12.0));
     style
         .text_styles
         .insert(egui::TextStyle::Button, label_font(13.0));
