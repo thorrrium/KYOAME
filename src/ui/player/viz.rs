@@ -111,13 +111,16 @@ pub(super) fn spectrum(
         let size = step.floor().clamp(8.0, 16.0);
         let key = (size.to_bits(), glyphs.font, glyphs.width);
         let cache_id = egui::Id::unique("viz-glyph-galleys");
-        ui.ctx().data_mut(|data| {
-            if let Some((cached_key, cached)) =
-                data.get_temp::<((u32, crate::persist::FontChoice, u16), Arc<Vec<Arc<egui::Galley>>>)>(cache_id)
-                && cached_key == key
-            {
-                return cached;
-            }
+        let cached = ui.ctx().data(|data| {
+            data.get_temp::<((u32, crate::persist::FontChoice, u16), Arc<Vec<Arc<egui::Galley>>>)>(
+                cache_id,
+            )
+            .filter(|(cached_key, _)| *cached_key == key)
+            .map(|(_, cached)| cached)
+        });
+        if let Some(cached) = cached {
+            cached
+        } else {
             let font = glyph_font(size, glyphs.font);
             let width = f32::from(glyphs.width) / 100.0;
             let built: Vec<_> = GLYPHS
@@ -149,9 +152,11 @@ pub(super) fn spectrum(
                 })
                 .collect();
             let arc = Arc::new(built);
-            data.insert_temp(cache_id, (key, Arc::clone(&arc)));
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(cache_id, (key, Arc::clone(&arc)));
+            });
             arc
-        })
+        }
     });
     for (index, (&level, &peak)) in frame.bands.iter().zip(&frame.peaks).enumerate() {
         let x = (inner.left() + (index as f32 + 0.5) * step).round();
@@ -271,5 +276,29 @@ fn band_color(p: Palette, level: f32) -> eframe::egui::Color32 {
         p.ac2
     } else {
         p.acc
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glyph_spectrum_renders_without_reentrant_lock_deadlock() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_fonts(crate::ui::theme::fonts());
+        let p = crate::ui::theme::PALETTES[0];
+        let frame = SpectrumFrame {
+            bands: vec![0.4; 24],
+            peaks: vec![0.6; 24],
+            frequencies: (0..24).map(|i| 40.0 + i as f32 * 500.0).collect(),
+            ..Default::default()
+        };
+        let glyphs = GlyphStyle::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            spectrum(ui, p, &frame, SpectrumMode::Glyphs, 0, 220.0, glyphs);
+            spectrum(ui, p, &frame, SpectrumMode::Glyphs, 1, 220.0, glyphs);
+        });
+        output.textures_delta.clear();
     }
 }

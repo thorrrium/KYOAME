@@ -501,13 +501,14 @@ pub(super) fn volume_dither(ui: &Ui, p: Palette, rect: Rect, volume: f32) {
     );
     let ctx = ui.ctx();
     let texture_id = egui::Id::unique("volume-dither-texture");
-    let handle = ctx.data_mut(|data| {
-        if let Some((cached_key, cached_tex)) =
-            data.get_temp::<((usize, u16, Color32, Color32), egui::TextureHandle)>(texture_id)
-            && cached_key == key
-        {
-            return cached_tex;
-        }
+    let cached = ctx.data(|data| {
+        data.get_temp::<((usize, u16, Color32, Color32), egui::TextureHandle)>(texture_id)
+            .filter(|(cached_key, _)| *cached_key == key)
+            .map(|(_, cached_tex)| cached_tex)
+    });
+    let handle = if let Some(cached_tex) = cached {
+        cached_tex
+    } else {
         let mut pixels = vec![Color32::TRANSPARENT; width * height];
         for x in (0..width).step_by(3) {
             for y in 0..height {
@@ -525,9 +526,11 @@ pub(super) fn volume_dither(ui: &Ui, p: Palette, rect: Rect, volume: f32) {
         }
         let image = egui::ColorImage::new([width, height], pixels);
         let tex = ctx.load_texture("volume-dither", image, egui::TextureOptions::NEAREST);
-        data.insert_temp(texture_id, (key, tex.clone()));
+        ctx.data_mut(|data| {
+            data.insert_temp(texture_id, (key, tex.clone()));
+        });
         tex
-    });
+    };
     let start = rect.min.round();
     ui.painter().with_clip_rect(rect).image(
         handle.id(),
@@ -573,4 +576,22 @@ pub(super) fn pointer_ratio(response: &Response) -> Option<f64> {
     Some(f64::from(
         ((point.x - response.rect.left()) / response.rect.width()).clamp(0.0, 1.0),
     ))
+}
+
+#[cfg(test)]
+mod dither_tests {
+    use super::*;
+
+    #[test]
+    fn volume_dither_renders_without_reentrant_lock_deadlock() {
+        let ctx = egui::Context::default();
+        let p = crate::ui::theme::PALETTES[0];
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(220.0, 16.0));
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            volume_dither(ui, p, rect, 0.5);
+            volume_dither(ui, p, rect, 0.5);
+            volume_dither(ui, p, rect, 0.75);
+        });
+        output.textures_delta.clear();
+    }
 }
