@@ -6,6 +6,7 @@ use eframe::egui::{
 };
 
 use crate::ui::theme::{Palette, label_font, pixel_font, raw_label_font};
+use super::anim;
 
 pub(super) fn volume_wheel(response: &Response) -> f32 {
     if !response.contains_pointer() {
@@ -191,18 +192,34 @@ pub(super) fn button_with_height(
     } else {
         label_font(11.0)
     };
-    let (fill, text_color, stroke_color) = if selected {
-        (p.acc, p.acc_ink, p.acc)
+    let galley = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), font, p.fg);
+    let desired = vec2((galley.size().x + 18.0).ceil(), height);
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    let hovered = ui.is_enabled() && (response.hovered() || response.has_focus());
+    let on = anim::enabled(ui.ctx());
+    let sel_t = anim::toggle(ui.ctx(), response.id.with("btn-sel"), selected, anim::FAST, on);
+    let hov_t = anim::toggle(ui.ctx(), response.id.with("btn-hov"), hovered, anim::FAST, on);
+    let base_fill = p.raised.lerp_to_gamma(p.pan.lerp_to_gamma(p.acc, 0.22), hov_t);
+    let fill = base_fill.lerp_to_gamma(p.acc, sel_t);
+    let stroke_color = p
+        .line
+        .lerp_to_gamma(p.acc, hov_t.max(sel_t));
+    let text_color = if !ui.is_enabled() {
+        p.dim
     } else {
-        (p.raised, p.fg, p.line)
+        p.fg.lerp_to_gamma(p.acc_ink, sel_t)
     };
-    ui.add(
-        egui::Button::new(RichText::new(title).font(font).color(text_color))
-            .corner_radius(0)
-            .fill(fill)
-            .stroke(Stroke::new(1.0, stroke_color))
-            .min_size(vec2(0.0, height)),
-    )
+    ui.painter().rect_filled(rect, 0.0, fill);
+    border(ui.painter(), rect, stroke_color);
+    let origin = pos2(
+        rect.center().x - galley.size().x * 0.5,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().with_clip_rect(rect.shrink2(vec2(3.0, 0.0))).galley(origin, galley, text_color);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), title));
+    response
 }
 
 pub(super) fn toggle_switch(ui: &mut Ui, p: Palette, title: &str, value: &mut bool) -> bool {
@@ -216,34 +233,30 @@ pub(super) fn toggle_switch(ui: &mut Ui, p: Palette, title: &str, value: &mut bo
     let width = (label_galley.size().x + badge_w + 18.0).ceil();
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let hovered = response.hovered() || response.has_focus();
-    ui.painter().rect_filled(
-        rect,
-        0,
-        if *value {
-            p.pan.lerp_to_gamma(p.acc, 0.14)
-        } else {
-            p.raised
-        },
-    );
+    let on = anim::enabled(ui.ctx());
+    let val_t = anim::toggle(ui.ctx(), response.id.with("sw-val"), *value, anim::FAST, on);
+    let hov_t = anim::toggle(ui.ctx(), response.id.with("sw-hov"), hovered, anim::FAST, on);
+    let fill = p.raised.lerp_to_gamma(p.pan.lerp_to_gamma(p.acc, 0.14), val_t);
+    ui.painter().rect_filled(rect, 0, fill);
     border(
         ui.painter(),
         rect,
-        if *value || hovered { p.acc } else { p.line },
+        p.line.lerp_to_gamma(p.acc, val_t.max(hov_t)),
     );
     let badge = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(badge_w, height - 8.0));
     ui.painter()
-        .rect_filled(badge, 0, if *value { p.acc } else { p.bg });
+        .rect_filled(badge, 0, p.bg.lerp_to_gamma(p.acc, val_t));
     ui.painter().text(
         badge.center(),
         Align2::CENTER_CENTER,
         state_text,
         state_font,
-        if *value { p.acc_ink } else { p.dim },
+        p.dim.lerp_to_gamma(p.acc_ink, val_t),
     );
     ui.painter().galley(
         pos2(badge.right() + 7.0, rect.center().y - label_galley.size().y * 0.5),
         label_galley,
-        if *value { p.hi } else { p.fg },
+        p.fg.lerp_to_gamma(p.hi, val_t),
     );
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::CheckBox, true, *value, title)
@@ -385,16 +398,19 @@ pub(super) fn labeled_icon(
 fn control(ui: &mut Ui, p: Palette, size: egui::Vec2, selected: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let accent = selected || response.hovered() || response.has_focus();
+    let t = anim::toggle(
+        ui.ctx(),
+        response.id.with("ctrl-anim"),
+        accent,
+        anim::FAST,
+        anim::enabled(ui.ctx()),
+    );
     ui.painter().rect_filled(
         rect,
         0,
-        if accent {
-            p.bg.lerp_to_gamma(p.acc, 0.19)
-        } else {
-            p.bg
-        },
+        p.bg.lerp_to_gamma(p.bg.lerp_to_gamma(p.acc, 0.19), t),
     );
-    border(ui.painter(), rect, if accent { p.acc } else { p.line });
+    border(ui.painter(), rect, p.line.lerp_to_gamma(p.acc, t));
     response
 }
 
@@ -744,30 +760,39 @@ fn window_control_button(
     let (rect, response) = ui.allocate_exact_size(vec2(28.0, 26.0), Sense::click());
     let hovered = response.hovered();
     let down = response.is_pointer_button_down_on();
-    let (fill, fg, border_color) = if close && (hovered || down) {
-        let bg = if down {
+    let hov_t = anim::toggle(
+        ui.ctx(),
+        response.id.with("wc-hov"),
+        hovered || down,
+        anim::FAST,
+        anim::enabled(ui.ctx()),
+    );
+    let target_bg = if close {
+        if down {
             p.warn.lerp_to_gamma(p.bg, 0.20)
         } else {
             p.warn
-        };
-        let ink = if p.is_light { p.bg } else { p.hi };
-        (bg, ink, p.warn)
-    } else if hovered || down {
-        (
-            p.pan.lerp_to_gamma(p.acc, if down { 0.30 } else { 0.18 }),
-            p.hi,
-            p.acc,
-        )
+        }
     } else {
-        (Color32::TRANSPARENT, p.fg, Color32::TRANSPARENT)
+        p.pan.lerp_to_gamma(p.acc, if down { 0.30 } else { 0.18 })
     };
-    if fill != Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, 0.0, fill);
-    }
-    if border_color != Color32::TRANSPARENT {
+    let target_fg = if close {
+        if p.is_light { p.bg } else { p.hi }
+    } else {
+        p.hi
+    };
+    let target_border = if close { p.warn } else { p.acc };
+    if hov_t > 0.01 {
         ui.painter()
-            .rect_stroke(rect, 0.0, Stroke::new(1.0, border_color), StrokeKind::Inside);
+            .rect_filled(rect, 0.0, target_bg.gamma_multiply(hov_t));
+        ui.painter().rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(1.0, target_border.gamma_multiply(hov_t)),
+            StrokeKind::Inside,
+        );
     }
+    let fg = p.fg.lerp_to_gamma(target_fg, hov_t);
     icon(ui.painter(), rect.center(), glyph, fg);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
     response.on_hover_text(tooltip)

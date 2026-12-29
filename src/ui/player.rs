@@ -13,6 +13,7 @@ use crate::{
 };
 
 mod ambient;
+mod anim;
 mod clock;
 mod controller;
 mod effects;
@@ -61,6 +62,14 @@ pub struct Player {
     library: Option<Library>,
     catalog: Snapshot,
     enrichment: std::sync::Arc<library::enrichment::EnrichmentGraph>,
+    enricher: Option<library::enricher::EnricherHandle>,
+    enrich_progress: library::enricher::EnrichProgress,
+    enrich_only_incomplete: bool,
+    enrich_embed_tags: bool,
+    enrich_discogs_token: String,
+    dedupe_groups: Option<Vec<library::dedupe::DuplicateGroup>>,
+    quarantine_summary: library::dedupe::QuarantineSummary,
+    quarantine_loaded: bool,
     wave_session: wave::WaveSession,
     active_play: Option<controller::ActivePlay>,
     catalog_version: u64,
@@ -153,6 +162,14 @@ impl Player {
             library: None,
             catalog: Snapshot::default(),
             enrichment: std::sync::Arc::new(library::enrichment::EnrichmentGraph::default()),
+            enricher: None,
+            enrich_progress: library::enricher::EnrichProgress::default(),
+            enrich_only_incomplete: true,
+            enrich_embed_tags: true,
+            enrich_discogs_token: String::new(),
+            dedupe_groups: None,
+            quarantine_summary: library::dedupe::QuarantineSummary::default(),
+            quarantine_loaded: false,
             wave_session: wave::WaveSession::default(),
             active_play: None,
             catalog_version: 0,

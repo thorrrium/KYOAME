@@ -711,6 +711,20 @@ impl Player {
                 }
             }
         }
+        if let Some(handle) = &self.enricher
+            && let Some(progress) = handle.poll()
+        {
+            let finished = !progress.running;
+            let notice = progress.finished_notice.clone();
+            self.enrich_progress = progress;
+            if finished {
+                self.enricher = None;
+                if let Some(msg) = notice {
+                    self.notify(msg);
+                }
+                self.library_command(LibraryCommand::Scan { verify: true });
+            }
+        }
         self.apply_track_gain(self.state.track);
     }
 

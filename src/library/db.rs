@@ -520,6 +520,59 @@ fn write_playlist_tracks(db: &Connection, id: i64, start: usize, paths: &[PathBu
     Ok(())
 }
 
+pub(super) fn replace_playlist_paths(
+    db: &mut Connection,
+    replacements: &[(PathBuf, PathBuf)],
+) -> Result<()> {
+    if replacements.is_empty() {
+        return Ok(());
+    }
+    let map: HashMap<String, String> = replacements
+        .iter()
+        .filter_map(|(old, new)| Some((key(old).ok()?.to_owned(), key(new).ok()?.to_owned())))
+        .collect();
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let ids: Vec<i64> = {
+        let mut stmt = tx.prepare("SELECT id FROM playlists")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for id in ids {
+        let current: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT path FROM playlist_tracks WHERE playlist = ?1 ORDER BY position",
+            )?;
+            let rows = stmt.query_map([id], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut changed = false;
+        let mut updated: Vec<String> = Vec::with_capacity(current.len());
+        let mut seen: HashSet<String> = HashSet::new();
+        for p in current {
+            let next = if let Some(target) = map.get(&p) {
+                changed = true;
+                target.clone()
+            } else {
+                p
+            };
+            if seen.insert(next.clone()) {
+                updated.push(next);
+            }
+        }
+        if changed {
+            tx.execute("DELETE FROM playlist_tracks WHERE playlist = ?1", [id])?;
+            for (pos, p) in updated.into_iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO playlist_tracks VALUES (?1, ?2, ?3)",
+                    params![id, pos, p],
+                )?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 pub(super) fn known(db: &Connection, path: &Path) -> Result<bool> {
     Ok(db
         .query_row("SELECT 1 FROM tracks WHERE path = ?1", [key(path)?], |_| {

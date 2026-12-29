@@ -24,6 +24,16 @@ const FREQUENCIES: [&str; 10] = [
 impl Player {
     pub(super) fn equalizer(&mut self, ctx: &egui::Context, p: Palette, screen: Rect) {
         let mut open = self.layout.eq_open;
+        let eq_t = super::anim::toggle(
+            ctx,
+            egui::Id::unique("eq-anim"),
+            open,
+            super::anim::PANEL,
+            super::anim::enabled(ctx),
+        );
+        if !open && eq_t <= 0.01 {
+            return;
+        }
         let width = (screen.width() - 30.0).clamp(240.0, 432.0);
         let height = (screen.height() - 62.0).clamp(72.0, 300.0);
         egui::Window::new(
@@ -42,11 +52,12 @@ impl Player {
         .collapsible(false)
         .frame(
             egui::Frame::window(&ctx.global_style())
-                .fill(p.pan)
-                .stroke(Stroke::new(1.0, p.acc))
+                .fill(p.pan.gamma_multiply(eq_t.clamp(0.1, 1.0)))
+                .stroke(Stroke::new(1.0, p.acc.gamma_multiply(eq_t.clamp(0.1, 1.0))))
                 .corner_radius(0),
         )
         .show(ctx, |ui| {
+            ui.multiply_opacity(eq_t.clamp(0.05, 1.0));
             egui::ScrollArea::vertical()
                 .max_height(height)
                 .show(ui, |ui| {

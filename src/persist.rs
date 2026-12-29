@@ -173,6 +173,7 @@ pub struct Appearance {
     pub taskbar_widget: bool,
     pub widget_position: Option<[f32; 2]>,
     pub custom_titlebar: bool,
+    pub animations: bool,
 }
 
 impl Default for Appearance {
@@ -187,6 +188,7 @@ impl Default for Appearance {
             taskbar_widget: false,
             widget_position: None,
             custom_titlebar: false,
+            animations: true,
         }
     }
 }
@@ -418,6 +420,10 @@ pub fn library_path() -> io::Result<PathBuf> {
     data_file("library.db", dirs::data_dir)
 }
 
+pub fn quarantine_dir() -> io::Result<PathBuf> {
+    data_file("quarantine", dirs::data_dir)
+}
+
 pub fn load() -> io::Result<PlayerState> {
     let data = match fs::read(config_path()?) {
         Ok(data) => data,
@@ -565,6 +571,7 @@ mod tests {
         assert_eq!(state.appearance.depth, DepthLevel::Deep);
         assert_eq!(state.appearance.font_scale, 100);
         assert!(!state.appearance.custom_titlebar);
+        assert!(state.appearance.animations);
         assert_eq!(state.wave, WavePrefs::default());
         Ok(())
     }

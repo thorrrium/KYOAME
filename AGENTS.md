@@ -79,6 +79,7 @@ src/
       home_page.rs        базовая страница «Главная» (Моя волна, обзор)
       focus_page.rs       режим «В фокусе» (обложка, спектр, пульт)
       wave.rs             универсальный движок «Моей волны»
+      anim.rs             единые анимации переходов и элементов UI
       catalog.rs          библиотека, таблицы, плейлисты и правая очередь
       optics_settings.rs  карточки настроек фона, ЭЛТ, обложек и спектра
       settings_page.rs    полноэкранная страница настроек (5 вкладок, карточки тем)
@@ -94,6 +95,8 @@ src/
     loudness.rs     фоновый анализ громкости
     acoustics.rs    12D акустический анализ (symphonia + realfft)
     enrichment.rs   опциональное чтение metadata.db из папок библиотеки
+    enricher.rs     встроенное обогащение тегов/обложек (Deezer/iTunes/MB/VocaDB)
+    dedupe.rs       поиск дублей и обратимый карантин
     playlist.rs     чтение и запись M3U
   persist.rs        serde_json, сохранение состояния (пути через dirs)
 assets/             kyoame.{svg,png,ico,rc}, reference-strings.txt

@@ -13,6 +13,8 @@ use std::{
 pub mod acoustics;
 pub mod covers;
 mod db;
+pub mod dedupe;
+pub mod enricher;
 pub mod enrichment;
 mod loudness;
 mod playlist;
@@ -203,6 +205,7 @@ pub enum Command {
     AppendPlaylist(i64, Vec<PathBuf>),
     RenamePlaylist(i64, String),
     DeletePlaylist(i64),
+    ReplacePlaylistPaths(Vec<(PathBuf, PathBuf)>),
     Cover(PathBuf),
 }
 

@@ -656,14 +656,32 @@ impl Player {
         }
 
         // 4. Overlays & Post-Processing
-        if self.layout.settings {
-            drawer(&ctx, "focus-settings", screen, panel(base_p, 20, 18), |ui| {
+        let anim_on = self.state.appearance.animations;
+        let (focus_t, focus_dir) = self.layout.transition.step(
+            &ctx,
+            super::anim::ScreenKey::Focus,
+            super::anim::FOCUS,
+            anim_on,
+        );
+        if focus_t < 0.999 {
+            super::anim::paint_transition_sweep(ui, screen, focus_p, focus_t, focus_dir);
+        }
+        let fs_t = super::anim::toggle(
+            &ctx,
+            egui::Id::unique("focus-settings-anim"),
+            self.layout.settings,
+            super::anim::VIEW,
+            anim_on,
+        );
+        if self.layout.settings || fs_t > 0.01 {
+            let slide_y = (1.0 - fs_t) * 18.0;
+            let rect = Rect::from_min_size(screen.min + vec2(0.0, slide_y), screen.size());
+            drawer(&ctx, "focus-settings", rect, panel(base_p, 20, 18), |ui| {
+                ui.multiply_opacity(fs_t);
                 self.settings_page(ui, base_p);
             });
         }
-        if self.layout.eq_open {
-            self.equalizer(&ctx, focus_p, screen);
-        }
+        self.equalizer(&ctx, focus_p, screen);
         self.volume_osd(&ctx, focus_p, screen);
         self.draw_toast(&ctx, focus_p, screen);
         let glitch = self.layout_glitch(&ctx);

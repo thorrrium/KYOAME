@@ -68,6 +68,7 @@ pub(super) struct Layout {
     search: String,
     pub(super) catalog: catalog::CatalogUi,
     pub(super) home_cache: super::home_page::HomeCache,
+    pub(super) transition: super::anim::ViewTransition,
     mute_restore: Option<f32>,
     volume_osd_until: Option<Instant>,
     pub(super) folder_input: String,
@@ -104,6 +105,8 @@ impl Player {
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(want_decorations));
             self.layout.applied_decorations = Some(want_decorations);
         }
+        let anim_on = self.state.appearance.animations;
+        super::anim::set_enabled(&ctx, anim_on);
 
         let files = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
         if !files.is_empty() {
@@ -216,9 +219,23 @@ impl Player {
             .frame(panel(shell, 0, 0))
             .show(ui, |ui| self.bar(ui, p, width));
 
+        let shown_menu_w = super::anim::value(
+            &ctx,
+            egui::Id::unique("side-width"),
+            menu_width,
+            super::anim::PANEL,
+            anim_on,
+        );
+        let shown_queue_w = super::anim::value(
+            &ctx,
+            egui::Id::unique("queue-width"),
+            queue_width,
+            super::anim::PANEL,
+            anim_on,
+        );
         if wide_side {
             egui::Panel::left("sidebar")
-                .exact_size(menu_width)
+                .exact_size(shown_menu_w)
                 .resizable(false)
                 .frame(panel(
                     shell,
@@ -244,14 +261,14 @@ impl Player {
                         self.state.panels.menu_collapsed = !collapsed;
                         self.dirty = true;
                     }
-                    if !collapsed {
+                    if !collapsed && shown_menu_w > 90.0 {
                         self.side(ui, p);
                     }
                 });
         }
         if wide_queue {
             egui::Panel::right("queue")
-                .exact_size(queue_width)
+                .exact_size(shown_queue_w)
                 .resizable(false)
                 .frame(panel(
                     shell,
@@ -277,30 +294,54 @@ impl Player {
                         self.state.panels.queue_collapsed = !collapsed;
                         self.dirty = true;
                     }
-                    if !collapsed {
+                    if !collapsed && shown_queue_w > 90.0 {
                         self.queue(ui, p);
                     }
                 });
         }
         let margin = if wide_queue { 22 } else { 14 };
-        let central_fill = if self.layout.settings {
-            let alpha = if self.layout.settings_tab == super::settings_page::SettingsTab::Effects {
+        let target_alpha = if self.layout.settings {
+            if self.layout.settings_tab == super::settings_page::SettingsTab::Effects {
                 if p.is_light { 0.78 } else { 0.72 }
             } else if p.is_light {
                 0.90
             } else {
                 0.86
-            };
-            p.bg.gamma_multiply(alpha)
+            }
         } else if self.layout.now {
-            egui::Color32::TRANSPARENT
+            0.0
         } else {
-            p.bg.gamma_multiply(match self.state.library_rain {
+            match self.state.library_rain {
                 LibraryRain::Full => 0.30,
                 LibraryRain::Quiet => 0.50,
                 LibraryRain::Off => 0.88,
-            })
+            }
         };
+        let alpha = super::anim::value(
+            &ctx,
+            egui::Id::unique("central-alpha"),
+            target_alpha,
+            super::anim::VIEW,
+            anim_on,
+        );
+        let central_fill = if alpha <= 0.005 {
+            egui::Color32::TRANSPARENT
+        } else {
+            p.bg.gamma_multiply(alpha)
+        };
+        let screen_key = if self.layout.settings {
+            super::anim::ScreenKey::Settings(self.layout.settings_tab as u8)
+        } else if self.layout.now {
+            super::anim::ScreenKey::Now
+        } else if self.layout.catalog.is_home() {
+            super::anim::ScreenKey::Home
+        } else {
+            super::anim::ScreenKey::Library(self.layout.catalog.page_tag())
+        };
+        let (view_t, view_dir) =
+            self.layout
+                .transition
+                .step(&ctx, screen_key, super::anim::VIEW, anim_on);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
@@ -308,6 +349,7 @@ impl Player {
                     .inner_margin(egui::Margin::symmetric(margin, 18)),
             )
             .show(ui, |ui| {
+                super::anim::begin_view_transition(ui, p, view_t, view_dir, 12.0);
                 if self.layout.settings {
                     self.settings_page(ui, p);
                 } else if self.layout.now {
@@ -337,46 +379,64 @@ impl Player {
             self.dirty = true;
         }
 
-        if self.layout.side {
+        let side_t = super::anim::toggle(
+            &ctx,
+            egui::Id::unique("side-drawer-anim"),
+            self.layout.side,
+            super::anim::PANEL,
+            anim_on,
+        );
+        if self.layout.side || side_t > 0.01 {
             let limit = (middle.width() - 40.0).clamp(150.0, 560.0);
             let width = self.state.panels.menu_width.min(limit);
-            let rect = Rect::from_min_size(middle.min, vec2(width, middle.height()));
+            let slide_x = -(1.0 - side_t) * width;
+            let rect = Rect::from_min_size(middle.min + vec2(slide_x, 0.0), vec2(width, middle.height()));
             drawer(&ctx, "side-drawer", rect, panel(p, 10, 14), |ui| {
+                ui.multiply_opacity(side_t);
                 if column_toggle(ui, p, "<", "Свернуть меню") {
                     self.layout.side = false;
                 }
                 self.side(ui, p)
             });
-            if !self.layout.eq_open
+            if self.layout.side
+                && !self.layout.eq_open
                 && let Some(width) = grip(ui, p, middle, true, width, 150.0..=limit)
             {
                 self.state.panels.menu_width = width;
                 self.dirty = true;
             }
         }
-        if self.layout.queue {
+        let queue_t = super::anim::toggle(
+            &ctx,
+            egui::Id::unique("queue-drawer-anim"),
+            self.layout.queue,
+            super::anim::PANEL,
+            anim_on,
+        );
+        if self.layout.queue || queue_t > 0.01 {
             let limit = (middle.width() - 40.0).clamp(170.0, 640.0);
             let width = self.state.panels.queue_width.min(limit);
+            let slide_x = (1.0 - queue_t) * width;
             let rect = Rect::from_min_size(
-                pos2(middle.right() - width, middle.top()),
+                pos2(middle.right() - width + slide_x, middle.top()),
                 vec2(width, middle.height()),
             );
             drawer(&ctx, "queue-drawer", rect, panel(p, 12, 14), |ui| {
+                ui.multiply_opacity(queue_t);
                 if column_toggle(ui, p, ">", "Свернуть очередь") {
                     self.layout.queue = false;
                 }
                 self.queue(ui, p)
             });
-            if !self.layout.eq_open
+            if self.layout.queue
+                && !self.layout.eq_open
                 && let Some(width) = grip(ui, p, middle, false, width, 170.0..=limit)
             {
                 self.state.panels.queue_width = width;
                 self.dirty = true;
             }
         }
-        if self.layout.eq_open {
-            self.equalizer(&ctx, p, screen);
-        }
+        self.equalizer(&ctx, p, screen);
         self.volume_osd(&ctx, p, screen);
         self.catalog_dialogs(&ctx, p);
         self.draw_toast(&ctx, p, screen);
@@ -719,16 +779,25 @@ impl Player {
                     ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
                 let active =
                     !self.layout.settings && !self.layout.now && self.layout.catalog.is_home();
-                if response.hovered() || active {
+                let hov_t = super::anim::toggle(
+                    ui.ctx(),
+                    response.id.with("home-nav-anim"),
+                    response.hovered() || active,
+                    super::anim::FAST,
+                    super::anim::enabled(ui.ctx()),
+                );
+                if hov_t > 0.01 {
+                    let target_fill = if active {
+                        p.acc
+                    } else {
+                        p.pan.lerp_to_gamma(p.acc, 0.18)
+                    };
+                    let target_stripe = if active { p.hi } else { p.acc };
                     paint_chamfered_row(
                         ui.painter(),
                         rect,
-                        if active {
-                            p.acc
-                        } else {
-                            p.pan.lerp_to_gamma(p.acc, 0.18)
-                        },
-                        if active { p.hi } else { p.acc },
+                        target_fill.gamma_multiply(hov_t),
+                        target_stripe.gamma_multiply(hov_t),
                     );
                 }
                 let clipped = ui.painter().with_clip_rect(rect.shrink2(vec2(6.0, 0.0)));

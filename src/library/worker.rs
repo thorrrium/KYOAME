@@ -274,6 +274,10 @@ fn command(
             db.execute("DELETE FROM playlists WHERE id = ?1", [id])?;
             publish(events, Event::Playlists(db::playlists(db)?));
         }
+        Command::ReplacePlaylistPaths(replacements) => {
+            db::replace_playlist_paths(db, &replacements)?;
+            publish(events, Event::Playlists(db::playlists(db)?));
+        }
         Command::Cover(path) => {
             let bytes: Option<Vec<u8>> = db
                 .query_row(

@@ -329,6 +329,13 @@ impl Player {
                     &mut this.state.appearance.custom_titlebar,
                 );
                 ui.add_space(6.0);
+                this.dirty |= toggle_switch(
+                    ui,
+                    p,
+                    "Анимации интерфейса",
+                    &mut this.state.appearance.animations,
+                );
+                ui.add_space(6.0);
                 label(ui, p, "Фон-эквалайзер", 12.0);
                 let current = this.state.background_spectrum;
                 let modes = [
@@ -398,6 +405,7 @@ impl Player {
             self.state.appearance.taskbar_widget = false;
             self.state.appearance.widget_position = None;
             self.state.appearance.custom_titlebar = false;
+            self.state.appearance.animations = true;
             self.dirty = true;
             ctx.request_repaint();
         }
@@ -599,20 +607,309 @@ impl Player {
             });
         });
 
-        settings_card(ui, p, "ИНСТРУМЕНТЫ КОЛЛЕКЦИИ", None, |ui| {
+        if !self.quarantine_loaded {
+            if let Ok(dir) = crate::persist::quarantine_dir() {
+                self.quarantine_summary = crate::library::dedupe::quarantine_summary(&dir);
+            }
+            self.quarantine_loaded = true;
+        }
+
+        settings_card(ui, p, "ОБОГАЩЕНИЕ МЕТАДАННЫХ И ОБЛОЖЕК", None, |ui| {
             label(
                 ui,
                 p,
-                "Офлайн-обогащение тегов и обложек (enrich-metadata.py) и безопасный карантин дублей (dedupe-musiclist.py) сейчас лежат в tools/library/.",
+                "Бесплатный поиск жанров, года, обложек и похожих артистов (Deezer · iTunes · MusicBrainz · VocaDB). Заполняет только пустые поля и обновляет metadata.db для «Моей волны».",
                 11.0,
             );
-            ui.add_space(4.0);
+            ui.add_space(6.0);
+            let running = self.enricher.is_some();
+            ui.add_enabled_ui(!running, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    toggle_switch(
+                        ui,
+                        p,
+                        "Только треки без жанра / года / обложки",
+                        &mut self.enrich_only_incomplete,
+                    );
+                    toggle_switch(
+                        ui,
+                        p,
+                        "Вшивать теги и обложки в файлы",
+                        &mut self.enrich_embed_tags,
+                    );
+                });
+                ui.add_space(4.0);
+                egui::CollapsingHeader::new("Дополнительно: токен Discogs").show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.enrich_discogs_token)
+                            .id(egui::Id::unique("enrich-discogs-token"))
+                            .password(true)
+                            .desired_width(ui.available_width().min(360.0))
+                            .hint_text("Необязательный токен (хранится только в памяти)"),
+                    );
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if running {
+                    if button(ui, p, "ОСТАНОВИТЬ", true).clicked()
+                        && let Some(handle) = &self.enricher
+                    {
+                        handle.cancel();
+                    }
+                } else {
+                    let can_start = !self.catalog.tracks.is_empty();
+                    if ui
+                        .add_enabled_ui(can_start, |ui| {
+                            button(ui, p, "ЗАПУСТИТЬ ОБОГАЩЕНИЕ", false)
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        let targets: Vec<_> = self
+                            .catalog
+                            .tracks
+                            .iter()
+                            .filter(|t| !t.missing)
+                            .filter(|t| {
+                                !self.enrich_only_incomplete
+                                    || t.genre.is_none()
+                                    || t.year.is_none()
+                                    || !t.embedded
+                            })
+                            .map(|t| {
+                                let folder_root = self
+                                    .catalog
+                                    .folders
+                                    .iter()
+                                    .find(|root| t.path.starts_with(root))
+                                    .cloned()
+                                    .or_else(|| t.path.parent().map(std::path::Path::to_path_buf))
+                                    .unwrap_or_else(|| std::path::PathBuf::from("."));
+                                crate::library::enricher::EnrichTarget {
+                                    path: t.path.clone(),
+                                    folder_root,
+                                    artist: t.artist.clone(),
+                                    title: t.title.clone(),
+                                    album: t.album.clone(),
+                                    has_genre: t.genre.is_some(),
+                                    has_year: t.year.is_some(),
+                                    has_cover: t.embedded,
+                                }
+                            })
+                            .collect();
+                        if targets.is_empty() {
+                            self.notify("Все треки уже заполнены".into());
+                        } else {
+                            let token = self.enrich_discogs_token.trim();
+                            let options = crate::library::enricher::EnrichOptions {
+                                embed_tags: self.enrich_embed_tags,
+                                discogs_token: (!token.is_empty()).then(|| token.to_owned()),
+                            };
+                            self.enrich_progress = crate::library::enricher::EnrichProgress {
+                                running: true,
+                                total: targets.len(),
+                                ..Default::default()
+                            };
+                            self.enricher =
+                                Some(crate::library::enricher::EnricherHandle::start(targets, options));
+                        }
+                    }
+                }
+            });
+            let prog = &self.enrich_progress;
+            if prog.running || prog.done > 0 {
+                ui.add_space(6.0);
+                let ratio = if prog.total > 0 {
+                    prog.done as f32 / prog.total as f32
+                } else {
+                    0.0
+                };
+                ui.add(egui::ProgressBar::new(ratio).desired_height(8.0));
+                label(
+                    ui,
+                    p,
+                    format!(
+                        "Обработано: {} / {} · тегов: {} · обложек: {} · связей: {} · ошибок: {}",
+                        prog.done,
+                        prog.total,
+                        prog.enriched_tags,
+                        prog.embedded_covers,
+                        prog.artist_links,
+                        prog.errors
+                    ),
+                    11.0,
+                );
+                if prog.running && !prog.current_track.is_empty() {
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 16.0), egui::Sense::hover());
+                    crate::ui::player::widgets::trim(
+                        ui.painter(),
+                        rect,
+                        &prog.current_track,
+                        label_font(10.0),
+                        p.dim,
+                    );
+                }
+            }
+        });
+
+        settings_card(ui, p, "ПОИСК И КАРАНТИН ДУБЛЕЙ", None, |ui| {
             label(
                 ui,
                 p,
-                "Встроенный запуск этих инструментов прямо из этого раздела появится на Этапе 5.",
+                "Ищет точные и кросс-форматные дубли, оставляя лучшую версию (FLAC > Opus > M4A > MP3). Отдельные версии (live, piano, instrumental, remix) защищены. Файлы переносятся в обратимый карантин.",
                 11.0,
             );
+            ui.add_space(6.0);
+            let mut do_scan = false;
+            let mut do_quarantine = false;
+            let mut do_restore = false;
+            ui.horizontal_wrapped(|ui| {
+                if button(ui, p, "НАЙТИ ДУБЛИ", false).clicked() {
+                    do_scan = true;
+                }
+                if let Some(groups) = &self.dedupe_groups {
+                    let dup_files: usize = groups.iter().map(|g| g.duplicates.len()).sum();
+                    let reclaim_mb =
+                        groups.iter().map(|g| g.reclaim_bytes).sum::<u64>() as f64 / 1_048_576.0;
+                    if dup_files > 0
+                        && button(
+                            ui,
+                            p,
+                            &format!("В КАРАНТИН ({dup_files} файлов · {reclaim_mb:.1} МБ)"),
+                            true,
+                        )
+                        .clicked()
+                    {
+                        do_quarantine = true;
+                    }
+                }
+                if self.quarantine_summary.files > 0
+                    && button(
+                        ui,
+                        p,
+                        &format!("ВОССТАНОВИТЬ ({})", self.quarantine_summary.files),
+                        false,
+                    )
+                    .clicked()
+                {
+                    do_restore = true;
+                }
+            });
+
+            if let Some(groups) = &self.dedupe_groups {
+                ui.add_space(6.0);
+                if groups.is_empty() {
+                    label(ui, p, "Дубли не найдены — коллекция чистая.", 11.0);
+                } else {
+                    let dup_files: usize = groups.iter().map(|g| g.duplicates.len()).sum();
+                    label(
+                        ui,
+                        p,
+                        format!("Найдено групп: {} · лишних файлов: {dup_files}", groups.len()),
+                        11.0,
+                    );
+                    egui::CollapsingHeader::new("ПОКАЗАТЬ СПИСОК ДУБЛЕЙ").show(ui, |ui| {
+                        for group in groups.iter().take(40) {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(group.kind.label())
+                                        .font(pixel_font(9.0))
+                                        .color(p.ac2),
+                                );
+                                let keep_label = match &group.keep.artist {
+                                    Some(a) if !a.is_empty() => format!("{a} — {}", group.keep.title),
+                                    _ => group.keep.title.clone(),
+                                };
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Оставить: [{}] {keep_label}",
+                                        group.keep.format.to_uppercase(),
+                                    ))
+                                    .font(mono_font(11.0))
+                                    .color(p.acc),
+                                );
+                            });
+                            for dup in &group.duplicates {
+                                label(
+                                    ui,
+                                    p,
+                                    format!(
+                                        "  В карантин: [{}] {}",
+                                        dup.format.to_uppercase(),
+                                        dup.path.display()
+                                    ),
+                                    10.0,
+                                );
+                            }
+                            ui.add_space(3.0);
+                        }
+                        if groups.len() > 40 {
+                            label(ui, p, format!("Показаны первые 40 из {}", groups.len()), 10.0);
+                        }
+                    });
+                }
+            } else if self.quarantine_summary.files > 0 {
+                let mb = self.quarantine_summary.total_bytes as f64 / 1_048_576.0;
+                label(
+                    ui,
+                    p,
+                    format!(
+                        "В карантине сейчас: {} файлов ({mb:.1} МБ)",
+                        self.quarantine_summary.files
+                    ),
+                    11.0,
+                );
+            }
+
+            if do_scan {
+                let groups = crate::library::dedupe::scan_duplicates(&self.catalog);
+                self.dedupe_groups = Some(groups);
+                if let Ok(dir) = crate::persist::quarantine_dir() {
+                    self.quarantine_summary = crate::library::dedupe::quarantine_summary(&dir);
+                }
+            }
+            if do_quarantine
+                && let Some(groups) = self.dedupe_groups.take()
+            {
+                match crate::persist::quarantine_dir().and_then(|dir| {
+                    crate::library::dedupe::move_to_quarantine(&dir, &groups)
+                        .map_err(|e| std::io::Error::other(e.to_string()))
+                        .map(|res| (dir, res))
+                }) {
+                    Ok((dir, res)) => {
+                        if !res.replacements.is_empty() {
+                            self.library_command(LibraryCommand::ReplacePlaylistPaths(
+                                res.replacements,
+                            ));
+                        }
+                        self.quarantine_summary = crate::library::dedupe::quarantine_summary(&dir);
+                        let mb = res.moved_bytes as f64 / 1_048_576.0;
+                        self.notify(format!(
+                            "КАРАНТИН · ПЕРЕНЕСЕНО {} файлов ({mb:.1} МБ)",
+                            res.moved
+                        ));
+                        self.library_command(LibraryCommand::Scan { verify: true });
+                    }
+                    Err(e) => self.notify(format!("Ошибка карантина: {e}")),
+                }
+            }
+            if do_restore {
+                match crate::persist::quarantine_dir().and_then(|dir| {
+                    crate::library::dedupe::restore_all(&dir)
+                        .map_err(|e| std::io::Error::other(e.to_string()))
+                        .map(|count| (dir, count))
+                }) {
+                    Ok((dir, restored)) => {
+                        self.quarantine_summary = crate::library::dedupe::quarantine_summary(&dir);
+                        self.dedupe_groups = None;
+                        self.notify(format!("КАРАНТИН · ВОССТАНОВЛЕНО {restored} файлов"));
+                        self.library_command(LibraryCommand::Scan { verify: true });
+                    }
+                    Err(e) => self.notify(format!("Ошибка восстановления: {e}")),
+                }
+            }
         });
     }
 
@@ -636,8 +933,8 @@ impl Player {
                 ("Этап 2 · Полноценные настройки и темы", "готово"),
                 ("Этап 3 · Базовая страница «Главная»", "готово"),
                 ("Этап 4 · Локальная «Моя волна»", "готово"),
-                ("Этап 5 · Встроенные теги и дубли", "далее"),
-                ("Этап 6 · «Эфир» (интернет-радио)", "в плане"),
+                ("Этап 5 · Встроенные теги и дубли", "готово"),
+                ("Этап 6 · «Эфир» (интернет-радио)", "далее"),
                 ("Этап 7 · Navidrome / Jellyfin", "в плане"),
             ] {
                 ui.horizontal(|ui| {
@@ -722,16 +1019,25 @@ impl Player {
 fn settings_nav_item(ui: &mut Ui, p: Palette, tab: SettingsTab, active: bool) -> bool {
     let h = (46.0 * theme::font_scale().clamp(1.0, 1.25)).round();
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-    if response.hovered() || active {
+    let t = super::anim::toggle(
+        ui.ctx(),
+        response.id.with("snav-anim"),
+        response.hovered() || active,
+        super::anim::FAST,
+        super::anim::enabled(ui.ctx()),
+    );
+    if t > 0.01 {
+        let target_fill = if active {
+            p.acc
+        } else {
+            p.pan.lerp_to_gamma(p.acc, 0.16)
+        };
+        let target_stripe = if active { p.hi } else { p.acc };
         paint_chamfered_row(
             ui.painter(),
             rect,
-            if active {
-                p.acc
-            } else {
-                p.pan.lerp_to_gamma(p.acc, 0.16)
-            },
-            if active { p.hi } else { p.acc },
+            target_fill.gamma_multiply(t),
+            target_stripe.gamma_multiply(t),
         );
     }
     let painter = ui.painter().with_clip_rect(rect.shrink2(vec2(6.0, 0.0)));
@@ -842,12 +1148,17 @@ fn theme_card(
     painter.rect_filled(tw_acc, 0, twin.acc);
     border(painter, twin_rect, if active { pal.hi } else { pal.line });
 
+    let hov_t = super::anim::toggle(
+        ui.ctx(),
+        response.id.with("theme-hov"),
+        response.hovered(),
+        super::anim::FAST,
+        super::anim::enabled(ui.ctx()),
+    );
     let (stroke_w, stroke_c) = if active {
         (2.0, pal.acc)
-    } else if response.hovered() {
-        (1.5, host_p.hi)
     } else {
-        (1.0, pal.line)
+        (1.0 + 0.5 * hov_t, pal.line.lerp_to_gamma(host_p.hi, hov_t))
     };
     painter.rect_stroke(rect, 0, Stroke::new(stroke_w, stroke_c), egui::StrokeKind::Inside);
 

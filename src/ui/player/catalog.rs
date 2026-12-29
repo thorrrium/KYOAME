@@ -168,6 +168,22 @@ impl CatalogUi {
         self.page == Page::Home
     }
 
+    pub(in crate::ui::player) fn page_tag(&self) -> u8 {
+        match self.page {
+            Page::Home => 0,
+            Page::All => 1,
+            Page::Artists => 2,
+            Page::Albums => 3,
+            Page::Artist(_) => 4,
+            Page::Album(..) => 5,
+            Page::Playlists => 6,
+            Page::Playlist(_) => 7,
+            Page::Favorites => 8,
+            Page::Recent(false) => 9,
+            Page::Recent(true) => 10,
+        }
+    }
+
     pub(super) fn has_dialog(&self) -> bool {
         self.dialog.is_some()
     }
@@ -749,9 +765,23 @@ fn list_line(ui: &mut Ui, p: Palette, name: &str, details: &str, selected: bool)
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), row_height()), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-    if selected || response.hovered() {
+    let t = crate::ui::player::anim::toggle(
+        ui.ctx(),
+        response.id.with("row-anim"),
+        selected || response.hovered(),
+        crate::ui::player::anim::FAST,
+        crate::ui::player::anim::enabled(ui.ctx()),
+    );
+    if t > 0.01 {
         ui.painter()
-            .rect_filled(rect, 0.0, p.pan.lerp_to_gamma(p.acc, 0.19));
+            .rect_filled(rect, 0.0, p.pan.lerp_to_gamma(p.acc, 0.19 * t));
+        if selected {
+            ui.painter().rect_filled(
+                Rect::from_min_size(rect.min, vec2(2.0, rect.height())),
+                0.0,
+                p.acc.gamma_multiply(t),
+            );
+        }
     }
     let font = label_font(12.0);
     let detail_width = if details.is_empty() { 0.0 } else { 115.0 };
