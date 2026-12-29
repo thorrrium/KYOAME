@@ -349,7 +349,9 @@ impl eframe::App for Player {
                 || effects::background_enabled(&self.state, self.layout.now));
         let spectrum_interval = Duration::from_secs_f32(1.0 / f32::from(self.state.optics.fps));
         let since_spectrum = now.duration_since(self.spectrum_read_at);
-        if show_spectrum
+        let settled = spectrum_settled(self.playing, &self.spectrum);
+        let poll_spectrum = show_spectrum && !settled;
+        if poll_spectrum
             && (since_spectrum >= spectrum_interval || self.spectrum.bands.is_empty())
             && let Some(engine) = &self.engine
         {
@@ -365,7 +367,7 @@ impl eframe::App for Player {
         if !visible && !self.spectrum.bands.is_empty() {
             self.spectrum = SpectrumFrame::default();
         }
-        let repaint_after = if show_spectrum {
+        let repaint_after = if poll_spectrum {
             spectrum_interval
                 .saturating_sub(now.duration_since(self.spectrum_read_at))
                 .max(Duration::from_millis(1))
@@ -403,6 +405,14 @@ impl eframe::App for Player {
             self.save();
         }
     }
+}
+
+fn spectrum_settled(playing: bool, frame: &SpectrumFrame) -> bool {
+    !playing
+        && !frame.bands.is_empty()
+        && frame.bands.iter().all(|&b| b < 0.002)
+        && frame.peaks.iter().all(|&p| p < 0.002)
+        && frame.rms < 0.002
 }
 
 fn track_title(path: &Path) -> std::borrow::Cow<'_, str> {
@@ -478,5 +488,28 @@ mod tests {
         player.shuffle_history = vec![0, 2];
         player.step(-1);
         assert_eq!(player.shuffle_history, vec![0]);
+    }
+
+    #[test]
+    fn spectrum_settled_only_when_paused_and_meters_at_zero() {
+        let zero = pslsvt_snd::audio::SpectrumFrame {
+            bands: vec![0.0; 8],
+            peaks: vec![0.0; 8],
+            rms: 0.0,
+            ..Default::default()
+        };
+        assert!(super::spectrum_settled(false, &zero));
+        assert!(!super::spectrum_settled(true, &zero));
+        let active = pslsvt_snd::audio::SpectrumFrame {
+            bands: vec![0.1; 8],
+            peaks: vec![0.1; 8],
+            rms: 0.05,
+            ..Default::default()
+        };
+        assert!(!super::spectrum_settled(false, &active));
+        assert!(!super::spectrum_settled(
+            false,
+            &pslsvt_snd::audio::SpectrumFrame::default()
+        ));
     }
 }

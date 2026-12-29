@@ -1,8 +1,9 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
 use std::time::Instant;
 
-use eframe::egui::{self, Align2, Color32, Painter, Pos2, Rect, Stroke, pos2, vec2};
+use eframe::egui::{self, Color32, Galley, Painter, Pos2, Rect, Stroke, pos2, vec2};
 
 use crate::{
     persist::{AmbientColorMode, AmbientMode, LibraryRain, PlayerState, RainSet},
@@ -191,6 +192,9 @@ pub(super) struct AmbientField {
     trails: VecDeque<TrailDot>,
     cached_glyphs: Vec<String>,
     cached_rain_set: RainSet,
+    static_glyph_cache: HashMap<(u16, &'static str), Arc<Galley>>,
+    pool_glyph_cache: HashMap<(u16, usize), Arc<Galley>>,
+    wave_points: Vec<Pos2>,
 }
 
 impl Default for AmbientField {
@@ -219,6 +223,9 @@ impl Default for AmbientField {
             trails: VecDeque::new(),
             cached_glyphs: Vec::new(),
             cached_rain_set: RainSet::Mixed,
+            static_glyph_cache: HashMap::new(),
+            pool_glyph_cache: HashMap::new(),
+            wave_points: Vec::new(),
         }
     }
 }
@@ -391,6 +398,7 @@ impl AmbientField {
     fn glyph_pool(&mut self, set: RainSet) -> &[String] {
         if self.cached_glyphs.is_empty() || self.cached_rain_set != set {
             self.cached_rain_set = set;
+            self.pool_glyph_cache.clear();
             self.cached_glyphs = match set {
                 RainSet::Mixed => TELEGRAPH_GLYPHS.iter().map(|s| (*s).to_owned()).collect(),
                 RainSet::Kana => RAIN_POOLS[0].1.chars().map(|c| c.to_string()).collect(),
@@ -513,13 +521,8 @@ impl AmbientField {
                 c.ink
             };
             let base_a = if f.ch == "雪" { 0.16 } else { 0.12 };
-            painter.text(
-                pos,
-                Align2::CENTER_CENTER,
-                f.ch,
-                theme::ambient_glyph_font(fs),
-                col.gamma_multiply(c.clamp_a(base_a * f.depth)),
-            );
+            let galley = cached_static(&mut self.static_glyph_cache, painter, f.ch, fs);
+            paint_centered(painter, pos, galley, col.gamma_multiply(c.clamp_a(base_a * f.depth)));
         }
 
         // 2. Unhurried ASCII ants + fading dotted snow footprints.
@@ -588,7 +591,8 @@ impl AmbientField {
             }
             a.y = a.y.clamp(48.0_f32.min(h * 0.5), (h - 36.0).max(h * 0.5));
 
-            let trail_font = theme::ambient_glyph_font((base_font - 2.0 + a.size_off).max(8.0));
+            let trail_fs = (base_font - 2.0 + a.size_off).max(8.0);
+            let trail_galley = cached_static(&mut self.static_glyph_cache, painter, "·", trail_fs);
             let mut idx = 0usize;
             a.trail.retain_mut(|pt| {
                 pt.life -= 0.0024 * ticks;
@@ -601,11 +605,10 @@ impl AmbientField {
                 } else {
                     c.ink
                 };
-                painter.text(
+                paint_centered(
+                    painter,
                     pos,
-                    Align2::CENTER_CENTER,
-                    "·",
-                    trail_font.clone(),
+                    Arc::clone(&trail_galley),
                     col.gamma_multiply(c.clamp_a(pt.life * 0.22 * a.alpha)),
                 );
                 idx += 1;
@@ -673,11 +676,11 @@ impl AmbientField {
                 } else {
                     c.accent
                 };
-                painter.text(
+                let galley = cached_static(&mut self.static_glyph_cache, painter, "蟻", 10.0);
+                paint_centered(
+                    painter,
                     center - vec2(0.0, fs + 4.0),
-                    Align2::CENTER_CENTER,
-                    "蟻",
-                    theme::ambient_glyph_font(10.0),
+                    galley,
                     mark_col.gamma_multiply(c.clamp_a(0.55)),
                 );
             }
@@ -741,7 +744,7 @@ impl AmbientField {
             (30.0 / density.sqrt()).round().max(22.0)
         };
         let eps = 0.018;
-        let font = theme::ambient_glyph_font((base_font - 1.0).max(9.0));
+        let glyph_fs = (base_font - 1.0).max(9.0);
         let mut y = step * 0.5;
         while y < h {
             let ny = y / h.max(1.0);
@@ -763,13 +766,8 @@ impl AmbientField {
                         };
                         let ch = if shade > 0.12 { "─" } else { "·" };
                         let a = (0.14 + shade * 0.3).clamp(0.05, 0.36);
-                        painter.text(
-                            pos,
-                            Align2::CENTER_CENTER,
-                            ch,
-                            font.clone(),
-                            col.gamma_multiply(c.clamp_a(a)),
-                        );
+                        let galley = cached_static(&mut self.static_glyph_cache, painter, ch, glyph_fs);
+                        paint_centered(painter, pos, galley, col.gamma_multiply(c.clamp_a(a)));
                     }
                 } else {
                     let lum = 0.5 + shade;
@@ -787,13 +785,8 @@ impl AmbientField {
                             c.accent
                         };
                         let a = (shade.abs() * 0.55).min(0.28);
-                        painter.text(
-                            pos,
-                            Align2::CENTER_CENTER,
-                            ch,
-                            font.clone(),
-                            col.gamma_multiply(c.clamp_a(a)),
-                        );
+                        let galley = cached_static(&mut self.static_glyph_cache, painter, ch, glyph_fs);
+                        paint_centered(painter, pos, galley, col.gamma_multiply(c.clamp_a(a)));
                     }
                 }
                 x += step;
@@ -848,7 +841,7 @@ impl AmbientField {
         }
 
         // Move & draw scouts.
-        let scout_font = theme::ambient_glyph_font(10.0);
+        let scout_galley = cached_static(&mut self.static_glyph_cache, painter, "蟻", 10.0);
         let prev_positions: Vec<(f32, f32)> = self.scouts.iter().map(|s| (s.x, s.y)).collect();
         for (idx, sc) in self.scouts.iter_mut().enumerate() {
             let (tx, ty) = if mode == AmbientMode::Caravan && idx > 0 {
@@ -903,11 +896,10 @@ impl AmbientField {
                 col.gamma_multiply(c.clamp_a(if sc.accent { 0.78 } else { 0.46 })),
             );
             if sc.accent {
-                painter.text(
+                paint_centered(
+                    painter,
                     center + vec2(8.0, 2.0),
-                    Align2::CENTER_CENTER,
-                    "蟻",
-                    scout_font.clone(),
+                    Arc::clone(&scout_galley),
                     col.gamma_multiply(c.clamp_a(0.78)),
                 );
             }
@@ -916,7 +908,7 @@ impl AmbientField {
 
     #[allow(clippy::too_many_arguments)]
     fn draw_depth(
-        &self,
+        &mut self,
         painter: &Painter,
         rect: Rect,
         c: &ColorCtx,
@@ -975,7 +967,6 @@ impl AmbientField {
         let step = (118.0 / density.sqrt()).round().max(54.0);
         let cols = (w / step).ceil() as i32 + 2;
         let rows = (h / step).ceil() as i32 + 2;
-        let font = theme::ambient_glyph_font(base_font);
         for r in -1..rows {
             for col_i in -1..cols {
                 let layer = if ((r * 3 + col_i * 5) & 1) != 0 {
@@ -989,11 +980,11 @@ impl AmbientField {
                 let idx = (r * 7 + col_i * 3).unsigned_abs() as usize % TAPESTRY_GLYPHS.len();
                 let ch = TAPESTRY_GLYPHS[idx];
                 let pos = rect.min + vec2(x, y);
-                painter.text(
+                let galley = cached_static(&mut self.static_glyph_cache, painter, ch, base_font);
+                paint_centered(
+                    painter,
                     pos + vec2(5.0 * layer, 5.0 * layer),
-                    Align2::CENTER_CENTER,
-                    ch,
-                    font.clone(),
+                    Arc::clone(&galley),
                     c.ink.gamma_multiply(c.clamp_a(0.07 * layer)),
                 );
                 let glyph_col = c.pick(
@@ -1001,13 +992,7 @@ impl AmbientField {
                     c.mode == AmbientColorMode::Duotone && layer <= 1.0,
                 );
                 let a = (0.10 + wave * 0.18) * if layer > 1.0 { 1.15 } else { 0.75 };
-                painter.text(
-                    pos,
-                    Align2::CENTER_CENTER,
-                    ch,
-                    font.clone(),
-                    glyph_col.gamma_multiply(c.clamp_a(a)),
-                );
+                paint_centered(painter, pos, galley, glyph_col.gamma_multiply(c.clamp_a(a)));
             }
         }
     }
@@ -1086,7 +1071,7 @@ impl AmbientField {
             }
         }
 
-        let font = theme::ambient_glyph_font(base_font);
+        let node_galley = cached_static(&mut self.static_glyph_cache, painter, "節", base_font);
         let arm = 5.0 + weight * 1.5;
         for r in 0..rows {
             let y = r as f32 * step;
@@ -1113,11 +1098,10 @@ impl AmbientField {
                     let col = c.pick(wave > 0.72, c.mode == AmbientColorMode::Duotone && (r + col_i).is_multiple_of(2));
                     let a = 0.08 + wave * 0.16 + energy * 0.12;
                     if (r + col_i).is_multiple_of(4) && wave > 0.55 {
-                        painter.text(
+                        paint_centered(
+                            painter,
                             center,
-                            Align2::CENTER_CENTER,
-                            "節",
-                            font.clone(),
+                            Arc::clone(&node_galley),
                             col.gamma_multiply(c.clamp_a(a)),
                         );
                     } else {
@@ -1134,7 +1118,7 @@ impl AmbientField {
 
     #[allow(clippy::too_many_arguments)]
     fn draw_waves(
-        &self,
+        &mut self,
         painter: &Painter,
         rect: Rect,
         c: &ColorCtx,
@@ -1172,7 +1156,7 @@ impl AmbientField {
             };
             let a = (if is_acc { 0.24 } else { 0.11 }) + energy * 0.18;
             let stroke = Stroke::new(weight, col.gamma_multiply(c.clamp_a(a)));
-            let mut points = Vec::with_capacity((w / 22.0) as usize + 2);
+            self.wave_points.clear();
             let mut x = 0.0_f32;
             while x <= w + 22.0 {
                 let px = x.min(w);
@@ -1187,16 +1171,16 @@ impl AmbientField {
                     + (px * 0.0055 + self.time * 1.3 + i as f32 * 0.7).sin() * (10.0 + energy * 16.0)
                     + (px * 0.011 - self.time * 0.8 + i as f32).cos() * 4.0
                     + pull;
-                points.push(rect.min + vec2(px, y));
+                self.wave_points.push(rect.min + vec2(px, y));
                 x += 22.0;
             }
-            painter.add(egui::Shape::line(points, stroke));
+            painter.add(egui::Shape::line(self.wave_points.clone(), stroke));
         }
     }
 
     #[allow(clippy::too_many_arguments)]
     fn draw_tapestry(
-        &self,
+        &mut self,
         painter: &Painter,
         rect: Rect,
         c: &ColorCtx,
@@ -1212,7 +1196,6 @@ impl AmbientField {
         let cell_y = (34.0 / density.sqrt()).round().max(20.0);
         let cols = (w / cell_x).ceil() as usize;
         let rows = (h / cell_y).ceil() as usize;
-        let font = theme::ambient_glyph_font(base_font);
         let t_step = (self.time * 0.5).floor() as usize;
 
         for r in 0..rows {
@@ -1238,11 +1221,16 @@ impl AmbientField {
                     near > 0.3 || e > 0.72,
                     c.mode == AmbientColorMode::Duotone && e > 0.48,
                 );
-                painter.text(
-                    rect.min + vec2(x, y),
-                    Align2::CENTER_CENTER,
+                let galley = cached_static(
+                    &mut self.static_glyph_cache,
+                    painter,
                     TAPESTRY_GLYPHS[idx],
-                    font.clone(),
+                    base_font,
+                );
+                paint_centered(
+                    painter,
+                    rect.min + vec2(x, y),
+                    galley,
                     col.gamma_multiply(c.clamp_a(0.06 + e * 0.26)),
                 );
             }
@@ -1289,7 +1277,6 @@ impl AmbientField {
             }
             let row_step = (15.0 + s.depth * 7.0).round();
             let fs = (10.0 + s.depth * 5.0).round();
-            let font = theme::ambient_glyph_font(fs);
             let guide_col = if c.mode == AmbientColorMode::Mono {
                 c.ink
             } else {
@@ -1310,7 +1297,6 @@ impl AmbientField {
                     continue;
                 }
                 let idx = (s.seed + t * 5 + time_step) % pool_len;
-                let glyph = &self.cached_glyphs[idx];
                 let fade = ((s.len - t) as f32 / s.len as f32).powf(1.45);
                 let col = match c.mode {
                     AmbientColorMode::Mono => c.ink,
@@ -1332,11 +1318,16 @@ impl AmbientField {
                     }
                 };
                 let a = fade * if t == 0 { 0.62 } else { 0.30 } * s.depth;
-                painter.text(
+                let galley = cached_pool(
+                    &mut self.pool_glyph_cache,
+                    &self.cached_glyphs,
+                    painter,
+                    idx,
+                    fs,
+                );
+                painter.galley(
                     rect.min + vec2(base_x, ty),
-                    Align2::LEFT_TOP,
-                    glyph,
-                    font.clone(),
+                    galley,
                     col.gamma_multiply(c.clamp_a(a)),
                 );
                 if t == 0 && s.depth > 0.7 {
@@ -1374,7 +1365,6 @@ impl AmbientField {
         self.ensure_streams(needed, h);
         let pool_len = self.glyph_pool(rain_set).len().max(1);
         let time_step = (self.time * 0.6).floor() as usize;
-        let font = theme::ambient_glyph_font(12.0);
 
         for i in 0..self.streams.len() {
             let s = &mut self.streams[i];
@@ -1385,15 +1375,19 @@ impl AmbientField {
                     continue;
                 }
                 let idx = (s.seed + t * 3 + time_step) % pool_len;
-                let glyph = &self.cached_glyphs[idx];
                 let fade = (4 - t) as f32 / 4.0;
                 let col = if t == 0 { c.accent } else { c.ink };
                 let a = fade * if t == 0 { 0.24 } else { 0.11 };
-                painter.text(
+                let galley = cached_pool(
+                    &mut self.pool_glyph_cache,
+                    &self.cached_glyphs,
+                    painter,
+                    idx,
+                    12.0,
+                );
+                painter.galley(
                     rect.min + vec2(bx, ty),
-                    Align2::LEFT_TOP,
-                    glyph,
-                    font.clone(),
+                    galley,
                     col.gamma_multiply(c.clamp_a(a)),
                 );
             }
@@ -1404,6 +1398,56 @@ impl AmbientField {
             }
         }
     }
+}
+
+fn cached_static(
+    cache: &mut HashMap<(u16, &'static str), Arc<Galley>>,
+    painter: &Painter,
+    text: &'static str,
+    font_size: f32,
+) -> Arc<Galley> {
+    let key = (font_size.round().clamp(6.0, 64.0) as u16, text);
+    if let Some(galley) = cache.get(&key) {
+        return Arc::clone(galley);
+    }
+    if cache.len() > 256 {
+        cache.clear();
+    }
+    let galley = painter.layout_no_wrap(
+        text.to_owned(),
+        theme::ambient_glyph_font(f32::from(key.0)),
+        Color32::PLACEHOLDER,
+    );
+    cache.insert(key, Arc::clone(&galley));
+    galley
+}
+
+fn cached_pool(
+    cache: &mut HashMap<(u16, usize), Arc<Galley>>,
+    pool: &[String],
+    painter: &Painter,
+    idx: usize,
+    font_size: f32,
+) -> Arc<Galley> {
+    let key = (font_size.round().clamp(6.0, 64.0) as u16, idx);
+    if let Some(galley) = cache.get(&key) {
+        return Arc::clone(galley);
+    }
+    if cache.len() > 256 {
+        cache.clear();
+    }
+    let galley = painter.layout_no_wrap(
+        pool[idx].clone(),
+        theme::ambient_glyph_font(f32::from(key.0)),
+        Color32::PLACEHOLDER,
+    );
+    cache.insert(key, Arc::clone(&galley));
+    galley
+}
+
+fn paint_centered(painter: &Painter, center: Pos2, galley: Arc<Galley>, color: Color32) {
+    let pos = center - galley.size() * 0.5;
+    painter.galley(pos, galley, color);
 }
 
 fn draw_rotated_text(
