@@ -85,6 +85,9 @@ pub(super) enum Icon {
     Back,
     Close,
     Plus,
+    Minimize,
+    Maximize,
+    Restore,
 }
 
 pub(super) fn icon(painter: &Painter, center: Pos2, icon: Icon, color: Color32) {
@@ -148,6 +151,25 @@ pub(super) fn icon(painter: &Painter, center: Pos2, icon: Icon, color: Color32) 
         Icon::Plus => {
             line(vec2(-4.0, 0.0), vec2(4.0, 0.0));
             line(vec2(0.0, -4.0), vec2(0.0, 4.0));
+        }
+        Icon::Minimize => {
+            line(vec2(-4.5, 2.5), vec2(4.5, 2.5));
+        }
+        Icon::Maximize => {
+            painter.rect_stroke(
+                Rect::from_center_size(center, vec2(9.0, 9.0)),
+                0.0,
+                stroke,
+                StrokeKind::Inside,
+            );
+        }
+        Icon::Restore => {
+            let front = Rect::from_center_size(center + vec2(-1.0, 1.0), vec2(7.0, 7.0));
+            painter.rect_stroke(front, 0.0, stroke, StrokeKind::Inside);
+            line(vec2(-1.5, -2.5), vec2(-1.5, -4.5));
+            line(vec2(-1.5, -4.5), vec2(4.5, -4.5));
+            line(vec2(4.5, -4.5), vec2(4.5, 1.5));
+            line(vec2(4.5, 1.5), vec2(2.5, 1.5));
         }
     }
 }
@@ -701,6 +723,162 @@ pub(super) fn kyoame_brand(ui: &mut Ui, p: Palette, wide: bool, compact: bool) {
     response.on_hover_text("KYŌAME (Кёамэ · 響雨 / 狂雨) — ARISETSU");
 }
 
+pub(super) fn titlebar_drag_area(ui: &mut Ui, rect: Rect, id: &str) {
+    let response = ui.interact(rect, egui::Id::unique(id), Sense::click_and_drag());
+    if response.double_clicked_by(egui::PointerButton::Primary) {
+        let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+    } else if response.drag_started_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+}
+
+fn window_control_button(
+    ui: &mut Ui,
+    p: Palette,
+    glyph: Icon,
+    tooltip: &str,
+    close: bool,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(28.0, 26.0), Sense::click());
+    let hovered = response.hovered();
+    let down = response.is_pointer_button_down_on();
+    let (fill, fg, border_color) = if close && (hovered || down) {
+        let bg = if down {
+            p.warn.lerp_to_gamma(p.bg, 0.20)
+        } else {
+            p.warn
+        };
+        let ink = if p.is_light { p.bg } else { p.hi };
+        (bg, ink, p.warn)
+    } else if hovered || down {
+        (
+            p.pan.lerp_to_gamma(p.acc, if down { 0.30 } else { 0.18 }),
+            p.hi,
+            p.acc,
+        )
+    } else {
+        (Color32::TRANSPARENT, p.fg, Color32::TRANSPARENT)
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, 0.0, fill);
+    }
+    if border_color != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_stroke(rect, 0.0, Stroke::new(1.0, border_color), StrokeKind::Inside);
+    }
+    icon(ui.painter(), rect.center(), glyph, fg);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
+    response.on_hover_text(tooltip)
+}
+
+pub(super) fn window_controls(ui: &mut Ui, p: Palette) {
+    let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+    if window_control_button(ui, p, Icon::Close, "Закрыть", true).clicked() {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+    let (max_icon, max_tip) = if maximized {
+        (Icon::Restore, "Восстановить")
+    } else {
+        (Icon::Maximize, "Развернуть")
+    };
+    if window_control_button(ui, p, max_icon, max_tip, false).clicked() {
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+    }
+    if window_control_button(ui, p, Icon::Minimize, "Свернуть", false).clicked() {
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+    }
+    let (sep_rect, _) = ui.allocate_exact_size(vec2(6.0, 26.0), Sense::hover());
+    ui.painter().vline(
+        sep_rect.center().x,
+        (sep_rect.center().y - 9.0)..=(sep_rect.center().y + 9.0),
+        Stroke::new(1.0, p.line),
+    );
+}
+
+fn resize_direction_for_pos(screen: Rect, pos: Pos2) -> Option<egui::ResizeDirection> {
+    if !screen.contains(pos) {
+        return None;
+    }
+    let top_edge = 4.0;
+    let side_edge = 6.0;
+    let corner = 12.0;
+    let near_left = pos.x - screen.left() <= side_edge;
+    let near_right = screen.right() - pos.x <= side_edge;
+    let near_top = pos.y - screen.top() <= top_edge;
+    let near_bottom = screen.bottom() - pos.y <= side_edge;
+    let corner_left = pos.x - screen.left() <= corner;
+    let corner_right = screen.right() - pos.x <= corner;
+    let corner_top = pos.y - screen.top() <= corner;
+    let corner_bottom = screen.bottom() - pos.y <= corner;
+    use egui::ResizeDirection;
+    if (near_left && corner_top) || (near_top && corner_left) {
+        Some(ResizeDirection::NorthWest)
+    } else if (near_right && corner_top) || (near_top && corner_right) {
+        Some(ResizeDirection::NorthEast)
+    } else if (near_left && corner_bottom) || (near_bottom && corner_left) {
+        Some(ResizeDirection::SouthWest)
+    } else if (near_right && corner_bottom) || (near_bottom && corner_right) {
+        Some(ResizeDirection::SouthEast)
+    } else if near_top {
+        Some(ResizeDirection::North)
+    } else if near_bottom {
+        Some(ResizeDirection::South)
+    } else if near_left {
+        Some(ResizeDirection::West)
+    } else if near_right {
+        Some(ResizeDirection::East)
+    } else {
+        None
+    }
+}
+
+pub(super) fn window_resize_and_border(ctx: &egui::Context, p: Palette, screen: Rect) {
+    if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+        return;
+    }
+    let border_painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("custom-window-border"),
+    ));
+    border_painter.rect_stroke(
+        screen,
+        0.0,
+        Stroke::new(1.0, p.line),
+        StrokeKind::Inside,
+    );
+    let Some(pos) = ctx.pointer_latest_pos() else {
+        return;
+    };
+    let Some(direction) = resize_direction_for_pos(screen, pos) else {
+        return;
+    };
+    if ctx.egui_is_using_pointer() {
+        return;
+    }
+    let cursor = match direction {
+        egui::ResizeDirection::NorthWest | egui::ResizeDirection::SouthEast => {
+            egui::CursorIcon::ResizeNwSe
+        }
+        egui::ResizeDirection::NorthEast | egui::ResizeDirection::SouthWest => {
+            egui::CursorIcon::ResizeNeSw
+        }
+        egui::ResizeDirection::North | egui::ResizeDirection::South => {
+            egui::CursorIcon::ResizeVertical
+        }
+        egui::ResizeDirection::West | egui::ResizeDirection::East => {
+            egui::CursorIcon::ResizeHorizontal
+        }
+    };
+    ctx.set_cursor_icon(cursor);
+    if ctx.input(|i| i.pointer.primary_pressed()) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+    }
+}
+
 #[cfg(test)]
 mod dither_tests {
     use super::*;
@@ -716,5 +894,45 @@ mod dither_tests {
             volume_dither(ui, p, rect, 0.75);
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn resize_direction_detects_edges_corners_and_interior() {
+        use egui::ResizeDirection;
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0));
+        assert_eq!(
+            resize_direction_for_pos(screen, pos2(2.0, 2.0)),
+            Some(ResizeDirection::NorthWest)
+        );
+        assert_eq!(
+            resize_direction_for_pos(screen, pos2(998.0, 2.0)),
+            Some(ResizeDirection::NorthEast)
+        );
+        assert_eq!(
+            resize_direction_for_pos(screen, pos2(2.0, 598.0)),
+            Some(ResizeDirection::SouthWest)
+        );
+        assert_eq!(
+            resize_direction_for_pos(screen, pos2(998.0, 598.0)),
+            Some(ResizeDirection::SouthEast)
+        );
+        assert_eq!(
+            resize_direction_for_pos(screen, pos2(500.0, 2.0)),
+            Some(ResizeDirection::North)
+        );
+        assert_eq!(
+            resize_direction_for_pos(screen, pos2(500.0, 598.0)),
+            Some(ResizeDirection::South)
+        );
+        assert_eq!(
+            resize_direction_for_pos(screen, pos2(2.0, 300.0)),
+            Some(ResizeDirection::West)
+        );
+        assert_eq!(
+            resize_direction_for_pos(screen, pos2(998.0, 300.0)),
+            Some(ResizeDirection::East)
+        );
+        assert_eq!(resize_direction_for_pos(screen, pos2(500.0, 300.0)), None);
+        assert_eq!(resize_direction_for_pos(screen, pos2(-5.0, 300.0)), None);
     }
 }

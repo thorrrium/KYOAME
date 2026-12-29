@@ -73,9 +73,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(std::path::PathBuf::from)
         .collect();
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/kyoame.png"))?;
+    let custom_titlebar = !shell
+        && persist::load()
+            .map(|state| state.appearance.custom_titlebar)
+            .unwrap_or(false);
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_icon(icon)
+            .with_decorations(!custom_titlebar)
             .with_inner_size(if shell {
                 [1160.0, 740.0]
             } else {

@@ -136,6 +136,7 @@ pub struct Appearance {
     pub fog: u8,
     pub taskbar_widget: bool,
     pub widget_position: Option<[f32; 2]>,
+    pub custom_titlebar: bool,
 }
 
 impl Default for Appearance {
@@ -149,6 +150,7 @@ impl Default for Appearance {
             fog: 65,
             taskbar_widget: false,
             widget_position: None,
+            custom_titlebar: false,
         }
     }
 }
@@ -525,6 +527,7 @@ mod tests {
         assert!(state.appearance.cover.xerox_light);
         assert_eq!(state.appearance.depth, DepthLevel::Deep);
         assert_eq!(state.appearance.font_scale, 100);
+        assert!(!state.appearance.custom_titlebar);
         Ok(())
     }
 

@@ -78,6 +78,7 @@ pub(super) struct Layout {
     last_title: String,
     title_since: Option<Instant>,
     applied_scale: Option<f32>,
+    applied_decorations: Option<bool>,
     glitch: Option<(Instant, f32)>,
     settings_glitch_pending: bool,
 }
@@ -98,6 +99,11 @@ impl Player {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(vec2(480.0, 300.0)));
             self.layout.applied_scale = Some(scale);
+        }
+        let want_decorations = !self.state.appearance.custom_titlebar;
+        if self.layout.applied_decorations != Some(want_decorations) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(want_decorations));
+            self.layout.applied_decorations = Some(want_decorations);
         }
 
         let files = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
@@ -386,6 +392,9 @@ impl Player {
             data.set_glitch(glitch);
             effects.overlay(&ctx, screen, &data);
         }
+        if self.state.appearance.custom_titlebar {
+            widgets::window_resize_and_border(&ctx, p, screen);
+        }
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -603,6 +612,9 @@ impl Player {
 
     fn top(&mut self, ui: &mut Ui, p: Palette, width: f32) {
         ui.set_height(top_height() - 1.0);
+        if self.state.appearance.custom_titlebar {
+            widgets::titlebar_drag_area(ui, ui.max_rect(), "main-titlebar-drag");
+        }
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = if width < 880.0 { 8.0 } else { 12.0 };
             if width < 880.0
@@ -625,7 +637,12 @@ impl Player {
             let reserved = 40.0
                 + if show_polarity { 68.0 } else { 0.0 }
                 + if clock { 85.0 } else { 0.0 }
-                + if width >= 640.0 { 104.0 } else { 36.0 };
+                + if width >= 640.0 { 104.0 } else { 36.0 }
+                + if self.state.appearance.custom_titlebar {
+                    104.0
+                } else {
+                    0.0
+                };
             let search_width = (ui.available_width() - reserved).clamp(80.0, 440.0);
             let search_response = ui.add_sized(
                 vec2(search_width, 27.0),
@@ -649,6 +666,9 @@ impl Player {
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if self.state.appearance.custom_titlebar {
+                    widgets::window_controls(ui, p);
+                }
                 let selected = self.layout.settings;
                 let settings = if width >= 640.0 {
                     labeled_icon(ui, p, Icon::Settings, "НАСТРОЙКИ", selected)

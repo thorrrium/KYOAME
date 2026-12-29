@@ -165,6 +165,9 @@ impl Player {
             .frame(egui::Frame::NONE.fill(top_fill).inner_margin(egui::Margin::symmetric(16, 0)))
             .show(ui, |ui| {
                 ui.set_height(top_h - 1.0);
+                if self.state.appearance.custom_titlebar {
+                    widgets::titlebar_drag_area(ui, ui.max_rect(), "focus-titlebar-drag");
+                }
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let (mark_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
@@ -197,6 +200,9 @@ impl Player {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if self.state.appearance.custom_titlebar {
+                            widgets::window_controls(ui, focus_p);
+                        }
                         if button(ui, focus_p, "ВЫЙТИ · ESC", false).clicked() {
                             self.layout.focus = false;
                         }
@@ -649,6 +655,9 @@ impl Player {
             overlay_frame.set_glitch(glitch);
             effects.overlay(&ctx, screen, &overlay_frame);
         }
+        if self.state.appearance.custom_titlebar {
+            widgets::window_resize_and_border(&ctx, focus_p, screen);
+        }
         if self.state.appearance.fog > 0
             || self.playing
             || scene_color != target
@@ -715,15 +724,16 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::fonts());
         let mut player = sample_focus_player();
-        for (size, palette_idx, settings) in [
-            (vec2(2560.0, 1440.0), 0, false),
-            (vec2(2560.0, 1440.0), 1, false),
-            (vec2(700.0, 640.0), 0, false),
-            (vec2(700.0, 640.0), 1, false),
-            (vec2(1440.0, 900.0), 0, true),
+        for (size, palette_idx, settings, custom_titlebar) in [
+            (vec2(2560.0, 1440.0), 0, false, false),
+            (vec2(2560.0, 1440.0), 1, false, true),
+            (vec2(700.0, 640.0), 0, false, true),
+            (vec2(700.0, 640.0), 1, false, false),
+            (vec2(1440.0, 900.0), 0, true, false),
         ] {
             player.state.palette = palette_idx;
             player.layout.settings = settings;
+            player.state.appearance.custom_titlebar = custom_titlebar;
             player.layout.applied_theme = None;
             let screen = Rect::from_min_size(pos2(0.0, 0.0), size);
             let p = PALETTES[palette_idx];

@@ -322,6 +322,13 @@ impl Player {
                     );
                 }
                 ui.add_space(6.0);
+                this.dirty |= toggle_switch(
+                    ui,
+                    p,
+                    "Скрыть системный заголовок окна",
+                    &mut this.state.appearance.custom_titlebar,
+                );
+                ui.add_space(6.0);
                 label(ui, p, "Фон-эквалайзер", 12.0);
                 let current = this.state.background_spectrum;
                 let modes = [
@@ -390,6 +397,7 @@ impl Player {
             self.state.appearance.depth = DepthLevel::default();
             self.state.appearance.taskbar_widget = false;
             self.state.appearance.widget_position = None;
+            self.state.appearance.custom_titlebar = false;
             self.dirty = true;
             ctx.request_repaint();
         }
@@ -598,8 +606,8 @@ impl Player {
             for (stage, status) in [
                 ("Этап 1 · Чистка репозитория и папок", "готово"),
                 ("Этап 2 · Полноценные настройки и темы", "готово"),
-                ("Этап 3 · Базовая страница «Главная»", "далее"),
-                ("Этап 4 · Локальная «Моя волна»", "в плане"),
+                ("Этап 3 · Базовая страница «Главная»", "готово"),
+                ("Этап 4 · Локальная «Моя волна»", "далее"),
                 ("Этап 5 · Встроенные теги и дубли", "в плане"),
                 ("Этап 6 · «Эфир» (интернет-радио)", "в плане"),
                 ("Этап 7 · Navidrome / Jellyfin", "в плане"),
