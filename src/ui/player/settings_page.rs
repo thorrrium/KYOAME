@@ -66,7 +66,7 @@ pub(super) fn settings_card(
         .stroke(Stroke::new(1.0, p.line))
         .inner_margin(egui::Margin::symmetric(14, 12))
         .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+            ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new(title).font(label_font(13.0)).color(p.hi));
                 if let Some(flag) = reset {
@@ -182,7 +182,7 @@ impl Player {
             .id_salt(("settings-scroll", tab))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let inner_w = content_w.clamp(120.0, 1400.0);
+                let inner_w = (content_w - 12.0).max(120.0);
                 ui.set_max_width(inner_w);
                 ui.set_width(inner_w);
                 match tab {
