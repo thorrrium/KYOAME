@@ -1,23 +1,37 @@
 #!/usr/bin/env python3
-"""Enrich local audio library metadata via Last.fm, MusicBrainz, and Cover Art Archive.
+"""Enrich local audio library metadata via a free multi-source cascade (0 ₽, no mandatory keys).
 
-Stores full weighted tags, release/recording IDs, and similar artists/tracks in a local
-SQLite database (default: <music-dir>/metadata.db) for future recommendations ("Моя волна").
-Optionally writes base tags (date, genre, embedded cover art) back into audio files via mutagen.
+Sources (all free, no mandatory API keys; Last.fm removed after Dec 2026 Pro paywall):
+  1. Deezer Public API       — track/album genres, release date, HD covers (1000×1000), related artists
+  2. VocaDB                  — weighted niche tags, dates, covers (Vocaloid / UTAU / SynthV / doujin)
+  3. UtaiteDB                — weighted niche tags, dates, covers (Utaite / VTubers / JP covers)
+  4. TouhouDB                — weighted niche tags, dates, covers (Touhou arrangements / doujin)
+  5. MusicBrainz             — recording/artist MBIDs, weighted genres & tags, earliest release date
+  6. ListenBrainz            — recording/release-group/artist tags, similar artists & recordings
+  7. Cover Art Archive       — release cover fallback via MusicBrainz MBID
+  8. iTunes Search API       — fallback genre, release date, 600×600 cover art
+  9. Wikidata (SPARQL/API)   — artist genre (P136) fallback via MBID / QID / search
+ 10. Discogs (optional)      — deep underground styles/genres/year/cover (only if DISCOGS_TOKEN is set)
+
+Stores full weighted tags, IDs, cover URLs, and similar artists/tracks in SQLite
+(default: <music-dir>/metadata.db) for future recommendations ("Моя волна").
+Optionally writes base tags (date, genre, embedded cover art) into audio files via mutagen.
 
 Dependencies:
-  - Python 3.10+ stdlib (urllib, sqlite3, json)
-  - Optional (required only for writing tags): pip install mutagen
+  - Python 3.10+ stdlib only for --dry-run / --no-write-tags / --init-db-only / --stats
+  - Optional (required only to write tags into audio files): pip install mutagen
 
 Examples:
   # Initialize database only (offline check):
   python tools/enrich-metadata.py --init-db-only
 
-  # Dry run on 20 tracks (fetch & store in SQLite, do not modify audio files):
-  set LASTFM_API_KEY=your_key_here
-  python tools/enrich-metadata.py --music-dir F:\\musiclist --limit 20 --dry-run
+  # Test on 25 diverse niche artists without touching audio files:
+  python tools/enrich-metadata.py --music-dir F:\\musiclist --db target\\music-export\\metadata-test.db --dry-run --sample-diverse --limit 25
 
-  # Enrich and embed missing date/genre/cover tags (resumable with Ctrl+C):
+  # Full SQLite-only enrichment (resumable with Ctrl+C):
+  python tools/enrich-metadata.py --music-dir F:\\musiclist --no-write-tags
+
+  # Full enrichment + embed missing date/genre/cover tags (requires mutagen):
   python tools/enrich-metadata.py --music-dir F:\\musiclist
 """
 
@@ -28,22 +42,55 @@ import base64
 import json
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-USER_AGENT = "PSLSVT-SND-MetadataEnricher/1.0 (https://github.com/local/pslsvt-snd)"
-LASTFM_URL = "https://ws.audioscrobbler.com/2.0/"
-MB_RECORDING_URL = "https://musicbrainz.org/ws/2/recording/"
+USER_AGENT = "KYOAME-MetadataEnricher/2.0 (https://github.com/local/kyoame)"
+
+DEEZER_API = "https://api.deezer.com"
+VOCADB_API = "https://vocadb.net/api"
+UTAITEDB_API = "https://utaitedb.net/api"
+TOUHOUDB_API = "https://touhoudb.com/api"
+MB_API = "https://musicbrainz.org/ws/2"
+LB_API = "https://api.listenbrainz.org/1"
+LB_LABS_API = "https://labs.api.listenbrainz.org"
 CAA_URL = "https://coverartarchive.org/release"
+ITUNES_API = "https://itunes.apple.com/search"
+WIKIDATA_API = "https://www.wikidata.org/w/api.php"
+WIKIDATA_SPARQL = "https://query.wikidata.org/sparql"
+DISCOGS_API = "https://api.discogs.com"
+
+LB_SIM_ARTISTS_ALGO = (
+    "session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30"
+)
+LB_SIM_RECORDINGS_ALGO = (
+    "session_based_days_7500_session_300_contribution_5_threshold_15_limit_50_skip_30_top_n_listeners_1000"
+)
 
 SUPPORTED_EXTS = {".opus", ".flac", ".mp3", ".m4a", ".ogg", ".oga"}
+
+ALL_SOURCES = (
+    "deezer",
+    "vocadb",
+    "utaitedb",
+    "touhoudb",
+    "musicbrainz",
+    "listenbrainz",
+    "caa",
+    "itunes",
+    "wikidata",
+    "discogs",
+)
 
 # Generic non-genre community tags to skip when choosing the primary embedded `genre`.
 NOISE_TAGS = {
@@ -52,10 +99,136 @@ NOISE_TAGS = {
     "amazing", "great", "epic", "classic", "recommended", "to listen", "check out",
     "under 2000 listeners", "all", "tracks", "albums", "music", "songs", "spotify",
     "youtube", "soundcloud", "owned", "vinyl", "cd", "digital", "download",
-    "heard on pandora", "fip", "discover", "playlist", "listen later",
+    "heard on pandora", "fip", "discover", "playlist", "listen later", "cover",
+    "english", "japanese", "russian", "german", "french", "korean", "chinese",
+    "female vocalists", "male vocalists", "vocalists", "official", "lyric video",
+    "music video", "single", "ep", "album", "ost", "soundtrack", "free", "bandcamp",
+    "indie", "unknown", "misc", "other", "audio", "remaster", "remastered",
+    "live", "acoustic version", "original", "version", "remix", "instrumental",
+    "nico nico douga", "niconico", "nnd", "youtube reprint", "bilibili", "mv",
+    "pv", "hand-drawn pv", "3d pv", "mmd", "project diva", "project sekai",
+    "sekai", "colorful stage", "short version", "full version", "game size",
+    "tv size", "human vocalist", "utau", "synthv", "synthesizer v", "cevio",
+    "hall of fame", "hall of legend", "legendary", "mythical", "original song",
+    "arranged", "arrangement", "explicit", "clean", "lyrics", "subbed",
 }
 
+# VocaDB / UtaiteDB / TouhouDB categories that are NOT genres.
+VOCADB_SKIP_CATEGORIES = {
+    "jobs", "site types", "distribution", "copyrights", "lyrics", "vocalists",
+    "animation", "sources", "subjective", "events", "software", "other",
+}
+
+# Ultra-broad genres get a lower multiplier when more specific subgenres exist.
+BROAD_GENRES = {
+    "pop", "rock", "electronic", "alternative", "metal", "music", "asian music",
+    "world", "soundtrack", "singer/songwriter", "anime", "films/games", "games",
+    "film", "stage & screen", "video game", "j-pop", "j-rock", "russian",
+    "vocaloid", "utaite", "doujin", "japanese", "indie rock", "pop/rock",
+}
+
+# Source weight boosts for pick_primary_genre.
+SOURCE_BOOST = {
+    "discogs_style": 1.45,
+    "discogs_genre": 1.05,
+    "vocadb_song": 1.35,
+    "utaitedb_song": 1.35,
+    "touhoudb_song": 1.35,
+    "musicbrainz_recording": 1.30,
+    "listenbrainz_recording": 1.30,
+    "listenbrainz_rg": 1.25,
+    "vocadb_artist": 1.15,
+    "utaitedb_artist": 1.15,
+    "touhoudb_artist": 1.15,
+    "musicbrainz_artist": 1.15,
+    "listenbrainz_artist": 1.10,
+    "wikidata": 1.05,
+    "deezer": 1.00,
+    "itunes": 0.90,
+}
+
+# Priority artists for --sample-diverse so tests reflect the user's real niche library.
+DIVERSE_SAMPLE_ARTISTS = [
+    "Utsu-P",
+    "Chikoi The Maid",
+    "FalKKonE",
+    "Sati Akura",
+    "plenka",
+    "Futakuchi Mana",
+    "Ado",
+    "HOYO-MiX",
+    "КИНО",
+    "Astrophysics",
+    "RADIO TAPOK",
+    "Onsa Media",
+    "Rammstein",
+    "Mori Calliope",
+    "Tardigrade Inferno",
+    "Любэ",
+    "Арктида",
+    "Plamenev",
+    "Alexey Omelchuk",
+    "SayMaxWell",
+    "Itai The Maid",
+    "Lastraveler",
+    "Mili",
+    "YOASOBI",
+    "Carpenter Brut",
+]
+
+VOCADB_CUES = (
+    "miku", "teto", "rin", "len", "luka", "gumi", "kaito", "meiko", "kafu",
+    "ia ", "vflower", "flower", "utau", "vocaloid", "synthv", "synthesizer v",
+    "utaite", "hololive", "nijisanji", "vtuber", "cover", "ver.", "version",
+    "ado", "yoasobi", "mili", "utsu-p", "deco*27", "pinocchiop", "maretu",
+    "kikuo", "inabakumori", "kanaria", "syudou", "giga", "nuyuri", "wowaka",
+    "sati akura", "futakuchi", "flavor foley", "mori calliope", "will stetson",
+    "onsa media", "suisei", "gawr gura", "eve", "kenshi yonezu", "mafumafu",
+    "soraru", "nqrse", "miyashita yuu", "reol", "zutomayo", "yorushika",
+    "kasane", "hatsune", "kagamine", "megurine", "kamui", "kaai yuki",
+    "project sekai", "vocal", "ost", "anime",
+)
+
+TOUHOU_CUES = (
+    "touhou", "東方", "bad apple", "zun", "iosys", "demetori", "akatsuki",
+    "foreground eclipse", "falkkone", "alstroemeria", "yonder voice",
+    "shibayan", "diao ye zong", "stack", "eastnewsound", "sound holic",
+    "cool&create", "beatmario", "tamaonsen", "unlucky morpheus", "undead corporation",
+    "imperial circus", "richaadeb", "night of nights", "flowering night",
+    "cirno", "reimu", "marisa", "flandre", "sakuya", "remilia",
+)
+
+WIKIDATA_MUSIC_HINTS = (
+    "band", "singer", "musician", "composer", "rapper", "dj", "producer",
+    "songwriter", "group", "rock", "metal", "pop", "electronic", "vocalist",
+    "artist", "record", "music", "duo", "trio", "quartet", "project",
+    "певец", "певица", "группа", "музыкант", "композитор", "рэпер", "диджей",
+    "исполнитель", "проект", "коллектив", "рок", "метал", "поп",
+)
+
+CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+CYRILLIC_RE = re.compile(r"[\u0400-\u04ff]")
 YEAR_RE = re.compile(r"\b(\d{4}(?:-\d{2}(?:-\d{2})?)?)\b")
+QID_RE = re.compile(r"(Q\d+)\b")
+
+TRAILING_ID_RE = re.compile(
+    r"\s*\[(?:youtube|yandex|soundcloud|vk|spotify)-[A-Za-z0-9_\-]+\]\s*$"
+    r"|\s*\[[A-Za-z0-9_\-]{10,12}\]\s*$",
+    re.IGNORECASE,
+)
+
+TITLE_JUNK_RE = re.compile(
+    r"\s*[\(\[]\s*(?:"
+    r"official\s+(?:music\s+)?video|official\s+audio|official\s+lyric(?:s)?\s+video|"
+    r"official\s+visualizer|lyric(?:s)?\s+video|music\s+video|audio(?:\s+only)?|"
+    r"visualizer|amv|mv|pv|hd|hq|4k|1080p|full\s+ver(?:sion|\.)?|short\s+ver(?:sion|\.)?|"
+    r"tv\s+size|game\s+size|sub(?:bed|\.)?|eng(?:lish)?\s+sub(?:s)?|rus(?:sian)?\s+sub(?:s)?|"
+    r"remaster(?:ed)?(?:\s+\d{4})?|explicit|clean"
+    r")\s*[\)\]]",
+    re.IGNORECASE,
+)
+
+NON_WORD_RE = re.compile(r"[^\w]+", re.UNICODE)
 
 
 def now_iso() -> str:
@@ -66,8 +239,48 @@ def norm_key(text: str) -> str:
     return " ".join(re.sub(r"\s+", " ", (text or "").strip().lower()).split())
 
 
+def norm_tokens(text: str) -> set[str]:
+    cleaned = NON_WORD_RE.sub(" ", (text or "").lower()).strip()
+    return {tok for tok in cleaned.split() if len(tok) >= 1}
+
+
+def text_similarity(a: str, b: str) -> float:
+    ta, tb = norm_tokens(a), norm_tokens(b)
+    if not ta or not tb:
+        return 0.0
+    if ta == tb:
+        return 1.0
+    inter = len(ta & tb)
+    if inter == 0:
+        # Substring fallback for CJK without spaces.
+        na = NON_WORD_RE.sub("", (a or "").lower())
+        nb = NON_WORD_RE.sub("", (b or "").lower())
+        if na and nb and (na in nb or nb in na):
+            return 0.78
+        return 0.0
+    jaccard = inter / len(ta | tb)
+    recall = inter / min(len(ta), len(tb))
+    return max(jaccard, recall * 0.85)
+
+
+def extract_date(value: str | None) -> str | None:
+    if not value:
+        return None
+    m = YEAR_RE.search(str(value))
+    if not m:
+        return None
+    d = m.group(1)
+    try:
+        year = int(d[:4])
+        if 1900 <= year <= 2030:
+            return d
+    except ValueError:
+        pass
+    return None
+
+
 def guess_artist_title(path: Path) -> tuple[str, str]:
-    stem = path.stem
+    stem = TRAILING_ID_RE.sub("", path.stem).strip()
     for sep in (" — ", " – ", " - "):
         if sep in stem:
             left, right = stem.split(sep, 1)
@@ -75,32 +288,124 @@ def guess_artist_title(path: Path) -> tuple[str, str]:
     return "", stem.strip()
 
 
-def primary_artist_name(artist: str) -> str:
-    head = re.split(r"\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|×)\s*", artist, maxsplit=1, flags=re.IGNORECASE)[0]
-    return head.strip() or artist.strip()
+def clean_artist_variants(artist: str) -> list[str]:
+    """Produce deduplicated artist query variants (full clean, primary, latin, CJK)."""
+    raw = (artist or "").strip()
+    if not raw:
+        return []
+    raw = re.sub(r"\s*[-–—]\s*Topic\s*$", "", raw, flags=re.IGNORECASE).strip()
+    raw = re.sub(r"\s+", " ", raw)
+
+    candidates: list[str] = []
+    # Split off featured / collab artists for primary lookup.
+    primary = re.split(
+        r"\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|×|\s+x\s+|;)\s*",
+        raw,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0].strip()
+
+    for base in (primary, raw):
+        if base and base not in candidates:
+            candidates.append(base)
+        # Bilingual split like "二口魔菜 Futakuchi Mana" -> CJK part & Latin part.
+        if CJK_RE.search(base) and re.search(r"[A-Za-z]{2,}", base):
+            latin = re.sub(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+", " ", base)
+            latin = re.sub(r"\s+", " ", latin).strip(" -–—/()[]")
+            cjk = re.sub(r"[A-Za-z0-9'’\.]+", " ", base)
+            cjk = re.sub(r"\s+", " ", cjk).strip(" -–—/()[]")
+            if latin and len(latin) >= 2 and latin not in candidates:
+                candidates.append(latin)
+            if cjk and len(cjk) >= 1 and cjk not in candidates:
+                candidates.append(cjk)
+
+    # Also strip trailing parenthetical annotations like "(ru)".
+    extra: list[str] = []
+    for c in candidates:
+        stripped = re.sub(r"\s*\([^)]*\)\s*$", "", c).strip()
+        if stripped and stripped not in candidates and stripped not in extra:
+            extra.append(stripped)
+    candidates.extend(extra)
+    return [c for c in candidates if c]
 
 
-def pick_primary_genre(weighted_tags: list[tuple[str, int, str]]) -> str | None:
-    """Pick the best genre string from weighted (tag, weight, source) tuples."""
+def clean_title_for_query(title: str, artist: str = "") -> str:
+    """Clean YouTube/hash clutter from title for API search only."""
+    t = (title or "").strip()
+    if not t:
+        return ""
+    t = TRAILING_ID_RE.sub("", t).strip()
+    # Repeatedly strip trailing/inline junk brackets.
+    prev = None
+    while prev != t:
+        prev = t
+        t = TITLE_JUNK_RE.sub("", t).strip()
+    # Strip leading redundant "<artist> - " or "<artist> — ".
+    for variant in clean_artist_variants(artist):
+        if len(variant) < 2:
+            continue
+        pat = re.compile(rf"^\s*{re.escape(variant)}\s*[-–—:]\s*", re.IGNORECASE)
+        m = pat.match(t)
+        if m and len(t) - m.end() >= 2:
+            t = t[m.end():].strip()
+            break
+    # Clean leftover quotes/whitespace.
+    t = re.sub(r"\s+", " ", t).strip(" -–—")
+    return t or (title or "").strip()
+
+
+def should_query_vocadb(artist: str, title: str, tags_count: int, has_cover: bool, has_date: bool) -> bool:
+    blob = f"{artist} {title}".lower()
+    if CJK_RE.search(blob):
+        return True
+    if re.search(r"(?:^|[\s_\-])[\w]+-p(?:\s|$|,)", blob):
+        return True
+    if any(cue in blob for cue in VOCADB_CUES):
+        return True
+    # Cascade fallback when earlier sources are sparse.
+    return tags_count < 2 or not has_cover or not has_date
+
+
+def should_query_touhoudb(artist: str, title: str, tags_count: int) -> bool:
+    blob = f"{artist} {title}".lower()
+    if any(cue in blob for cue in TOUHOU_CUES):
+        return True
+    return tags_count < 1
+
+
+def pick_primary_genre(weighted_tags: list[tuple[str, int, str, str]]) -> str | None:
+    """Pick the best specific genre from (tag, weight, source, category) tuples."""
     ranked: dict[str, float] = {}
-    for tag, weight, source in weighted_tags:
-        clean = tag.strip()
+    display: dict[str, str] = {}
+    for tag, weight, source, category in weighted_tags:
+        clean = (tag or "").strip()
         low = clean.lower()
+        cat_low = (category or "").strip().lower()
         if not clean or len(clean) < 2 or low in NOISE_TAGS:
+            continue
+        if cat_low and cat_low in VOCADB_SKIP_CATEGORIES:
             continue
         if re.fullmatch(r"[\d\s\-_/]+", low):
             continue
-        src_boost = 1.2 if source == "lastfm_track" else (1.1 if source == "musicbrainz" else 0.85)
-        score = max(1, weight) * src_boost
+        boost = SOURCE_BOOST.get(source, 0.9)
+        if cat_low == "genres":
+            boost *= 1.35
+        elif cat_low in ("themes", "moods", "subgenres"):
+            boost *= 0.85
+        # Soft-dampen ultra-broad tags so e.g. Industrial Metal / Witch House wins over plain Rock/Electronic.
+        if low in BROAD_GENRES:
+            boost *= 0.45
+        # Favor multi-word specific genres slightly over generic 1-word buckets when tied.
+        specificity = 1.12 if (" " in low or "-" in low) and len(low) <= 32 else 1.0
+        score = max(1, min(int(weight or 1), 100)) * boost * specificity
         ranked[low] = ranked.get(low, 0.0) + score
+        if low not in display:
+            display[low] = clean.title() if clean.islower() else clean
+
     if not ranked:
         return None
     best_low = max(ranked.items(), key=lambda kv: kv[1])[0]
-    # Preserve nicest casing seen.
-    for tag, _, _ in weighted_tags:
-        if tag.strip().lower() == best_low:
-            return tag.strip().title() if tag.strip().islower() else tag.strip()
-    return best_low.title()
+    return display[best_low]
 
 
 # ---------------------------------------------------------------------------
@@ -122,11 +427,14 @@ CREATE TABLE IF NOT EXISTS tracks (
     mbid_recording TEXT,
     mbid_release TEXT,
     mbid_artist TEXT,
+    deezer_track_id INTEGER,
+    deezer_artist_id INTEGER,
+    vocadb_song_id INTEGER,
     cover_url TEXT,
     cover_mime TEXT,
+    cover_source TEXT,
     cover_embedded INTEGER NOT NULL DEFAULT 0,
-    lastfm_done INTEGER NOT NULL DEFAULT 0,
-    mb_done INTEGER NOT NULL DEFAULT 0,
+    sources_done_json TEXT NOT NULL DEFAULT '[]',
     tags_written INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT,
     error TEXT
@@ -137,6 +445,7 @@ CREATE TABLE IF NOT EXISTS track_tags (
     tag TEXT NOT NULL,
     weight INTEGER NOT NULL,
     source TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (track_path, tag, source),
     FOREIGN KEY (track_path) REFERENCES tracks(path) ON DELETE CASCADE
 );
@@ -144,26 +453,35 @@ CREATE TABLE IF NOT EXISTS track_tags (
 CREATE TABLE IF NOT EXISTS similar_artists (
     artist TEXT NOT NULL,
     similar_artist TEXT NOT NULL,
+    source TEXT NOT NULL,
     match_score REAL NOT NULL,
     mbid TEXT,
     updated_at TEXT,
-    PRIMARY KEY (artist, similar_artist)
+    PRIMARY KEY (artist, similar_artist, source)
 );
 
 CREATE TABLE IF NOT EXISTS similar_tracks (
     track_path TEXT NOT NULL,
     similar_artist TEXT NOT NULL,
     similar_title TEXT NOT NULL,
+    source TEXT NOT NULL,
     match_score REAL NOT NULL,
-    PRIMARY KEY (track_path, similar_artist, similar_title),
+    PRIMARY KEY (track_path, similar_artist, similar_title, source),
     FOREIGN KEY (track_path) REFERENCES tracks(path) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS artists_cache (
-    artist_key TEXT PRIMARY KEY,
+    artist_key TEXT NOT NULL,
+    source TEXT NOT NULL,
     artist_name TEXT,
-    top_tags_json TEXT,
-    similar_json TEXT,
+    payload_json TEXT,
+    updated_at TEXT,
+    PRIMARY KEY (artist_key, source)
+);
+
+CREATE TABLE IF NOT EXISTS albums_cache (
+    cache_key TEXT PRIMARY KEY,
+    payload_json TEXT,
     updated_at TEXT
 );
 
@@ -181,8 +499,88 @@ def open_db(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def get_artist_cache(conn: sqlite3.Connection, artist_key: str, source: str) -> Any | None:
+    row = conn.execute(
+        "SELECT payload_json FROM artists_cache WHERE artist_key = ? AND source = ?",
+        (artist_key, source),
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        return json.loads(row["payload_json"] or "null")
+    except json.JSONDecodeError:
+        return None
+
+
+def set_artist_cache(
+    conn: sqlite3.Connection,
+    artist_key: str,
+    source: str,
+    artist_name: str,
+    payload: Any,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO artists_cache(artist_key, source, artist_name, payload_json, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(artist_key, source) DO UPDATE SET
+          artist_name = excluded.artist_name,
+          payload_json = excluded.payload_json,
+          updated_at = excluded.updated_at
+        """,
+        (artist_key, source, artist_name, json.dumps(payload, ensure_ascii=False), now_iso()),
+    )
+
+
+def get_album_cache(conn: sqlite3.Connection, cache_key: str) -> Any | None:
+    row = conn.execute("SELECT payload_json FROM albums_cache WHERE cache_key = ?", (cache_key,)).fetchone()
+    if not row:
+        return None
+    try:
+        return json.loads(row["payload_json"] or "null")
+    except json.JSONDecodeError:
+        return None
+
+
+def set_album_cache(conn: sqlite3.Connection, cache_key: str, payload: Any) -> None:
+    conn.execute(
+        """
+        INSERT INTO albums_cache(cache_key, payload_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(cache_key) DO UPDATE SET
+          payload_json = excluded.payload_json,
+          updated_at = excluded.updated_at
+        """,
+        (cache_key, json.dumps(payload, ensure_ascii=False), now_iso()),
+    )
+
+
+def store_similar_artists(
+    conn: sqlite3.Connection,
+    artist: str,
+    source: str,
+    items: list[tuple[str, float, str | None]],
+) -> None:
+    ts = now_iso()
+    for sim_name, score, mbid in items:
+        sim_clean = (sim_name or "").strip()
+        if not sim_clean:
+            continue
+        conn.execute(
+            """
+            INSERT INTO similar_artists(artist, similar_artist, source, match_score, mbid, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(artist, similar_artist, source) DO UPDATE SET
+              match_score = excluded.match_score,
+              mbid = COALESCE(excluded.mbid, similar_artists.mbid),
+              updated_at = excluded.updated_at
+            """,
+            (artist, sim_clean, source, float(score), mbid, ts),
+        )
+
+
 # ---------------------------------------------------------------------------
-# HTTP helpers with rate limiting
+# HTTP helpers with rate limiting & retry
 # ---------------------------------------------------------------------------
 
 class RateLimiter:
@@ -197,27 +595,47 @@ class RateLimiter:
         self._last = time.monotonic()
 
 
-def http_get(
+def http_request(
     url: str,
     limiter: RateLimiter | None = None,
-    timeout: float = 20.0,
+    *,
+    method: str = "GET",
+    json_body: Any | None = None,
+    extra_headers: dict[str, str] | None = None,
+    timeout: float = 18.0,
     retries: int = 2,
     accept: str = "application/json",
 ) -> tuple[bytes | None, str | None, int]:
     """Return (body_bytes, content_type, http_status)."""
     headers = {"User-Agent": USER_AGENT, "Accept": accept}
+    data: bytes | None = None
+    if json_body is not None:
+        data = json.dumps(json_body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    if extra_headers:
+        headers.update(extra_headers)
+
     for attempt in range(retries + 1):
         if limiter:
             limiter.wait()
-        req = urllib.request.Request(url, headers=headers)
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.read(), resp.headers.get_content_type(), resp.status
         except urllib.error.HTTPError as err:
-            if err.code == 404:
-                return None, None, 404
+            if err.code in (400, 401, 403, 404):
+                return None, None, err.code
             if err.code in (429, 500, 502, 503, 504) and attempt < retries:
-                time.sleep(2.0 * (attempt + 1))
+                backoff = 2.5 * (attempt + 1)
+                if err.code == 429:
+                    backoff = 4.0 * (attempt + 1)
+                retry_after = err.headers.get("Retry-After") if err.headers else None
+                if retry_after:
+                    try:
+                        backoff = max(backoff, min(float(retry_after), 15.0))
+                    except ValueError:
+                        pass
+                time.sleep(backoff)
                 continue
             return None, None, err.code
         except (urllib.error.URLError, TimeoutError, OSError):
@@ -228,8 +646,16 @@ def http_get(
     return None, None, 0
 
 
-def http_get_json(url: str, limiter: RateLimiter) -> tuple[dict[str, Any] | None, int]:
-    body, _, status = http_get(url, limiter=limiter, accept="application/json")
+def http_get_json(
+    url: str,
+    limiter: RateLimiter,
+    *,
+    extra_headers: dict[str, str] | None = None,
+    timeout: float = 18.0,
+) -> tuple[Any | None, int]:
+    body, _, status = http_request(
+        url, limiter=limiter, extra_headers=extra_headers, timeout=timeout, accept="application/json"
+    )
     if not body:
         return None, status
     try:
@@ -238,120 +664,342 @@ def http_get_json(url: str, limiter: RateLimiter) -> tuple[dict[str, Any] | None
         return None, status
 
 
+def http_post_json(
+    url: str,
+    limiter: RateLimiter,
+    payload: Any,
+    *,
+    timeout: float = 18.0,
+) -> tuple[Any | None, int]:
+    body, _, status = http_request(
+        url, limiter=limiter, method="POST", json_body=payload, timeout=timeout, accept="application/json"
+    )
+    if not body:
+        return None, status
+    try:
+        return json.loads(body.decode("utf-8")), status
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None, status
+
+
+def download_image(url: str, limiter: RateLimiter) -> tuple[bytes | None, str | None]:
+    body, ctype, status = http_request(
+        url, limiter=limiter, timeout=25.0, accept="image/jpeg,image/png,image/webp,*/*"
+    )
+    if not body or status != 200 or len(body) < 1024:
+        return None, None
+    if body.startswith(b"\x89PNG"):
+        mime = "image/png"
+    elif body.startswith(b"\xff\xd8\xff"):
+        mime = "image/jpeg"
+    elif ctype in ("image/jpeg", "image/png"):
+        mime = ctype
+    else:
+        return None, None
+    return body, mime
+
+
 # ---------------------------------------------------------------------------
-# API clients
+# API Clients (free cascade)
 # ---------------------------------------------------------------------------
 
-class LastFmClient:
-    def __init__(self, api_key: str) -> None:
-        self.api_key = api_key
-        self.limiter = RateLimiter(0.25)
+class DeezerClient:
+    def __init__(self) -> None:
+        self.limiter = RateLimiter(0.22)
 
-    def _call(self, params: dict[str, str]) -> dict[str, Any] | None:
-        query = {"api_key": self.api_key, "format": "json", "autocorrect": "1", **params}
-        url = f"{LASTFM_URL}?{urllib.parse.urlencode(query)}"
-        data, _ = http_get_json(url, self.limiter)
-        if not data or "error" in data:
+    def search_track(
+        self, artist_variants: list[str], title: str, duration_sec: float | None
+    ) -> dict[str, Any] | None:
+        primary = artist_variants[0] if artist_variants else ""
+        q = f"{primary} {title}".strip() if primary else title.strip()
+        if not q:
             return None
-        return data
+        url = f"{DEEZER_API}/search?{urllib.parse.urlencode({'q': q, 'limit': 8})}"
+        data, _ = http_get_json(url, self.limiter)
+        items = (data or {}).get("data") or []
+        if not items and len(artist_variants) > 1:
+            # Try latin/CJK alternate variant.
+            q2 = f"{artist_variants[1]} {title}".strip()
+            url2 = f"{DEEZER_API}/search?{urllib.parse.urlencode({'q': q2, 'limit': 8})}"
+            data2, _ = http_get_json(url2, self.limiter)
+            items = (data2 or {}).get("data") or []
+        if not items:
+            return None
 
-    def track_top_tags(self, artist: str, title: str, limit: int = 15) -> list[tuple[str, int]]:
-        data = self._call({"method": "track.getTopTags", "artist": artist, "track": title})
-        tags = ((data or {}).get("toptags") or {}).get("tag") or []
-        if isinstance(tags, dict):
-            tags = [tags]
-        result = []
-        for item in tags[:limit]:
+        best: dict[str, Any] | None = None
+        best_score = 0.0
+        for item in items:
+            it_title = item.get("title") or item.get("title_short") or ""
+            it_artist = ((item.get("artist") or {}).get("name") or "")
+            t_sim = max(
+                text_similarity(title, it_title),
+                text_similarity(title, item.get("title_short") or ""),
+            )
+            a_sim = max((text_similarity(v, it_artist) for v in artist_variants), default=0.0) if artist_variants else 0.5
+            score = t_sim * 0.55 + a_sim * 0.45
+            dur = item.get("duration")
+            if duration_sec and duration_sec > 0 and isinstance(dur, (int, float)) and dur > 0:
+                diff = abs(float(dur) - duration_sec)
+                if diff <= 8.0:
+                    score += 0.14
+                elif diff <= 20.0:
+                    score += 0.04
+                elif diff > 45.0:
+                    score -= 0.30
+            if score > best_score and t_sim >= 0.45 and (not artist_variants or a_sim >= 0.35):
+                best_score = score
+                best = item
+
+        if not best or best_score < 0.62:
+            return None
+        album = best.get("album") or {}
+        artist = best.get("artist") or {}
+        return {
+            "track_id": best.get("id"),
+            "artist_id": artist.get("id"),
+            "artist_name": artist.get("name"),
+            "album_id": album.get("id"),
+            "album_cover": album.get("cover_xl") or album.get("cover_big") or album.get("cover_medium"),
+        }
+
+    def search_artist(self, artist_variants: list[str]) -> dict[str, Any] | None:
+        for variant in artist_variants[:2]:
+            url = f"{DEEZER_API}/search/artist?{urllib.parse.urlencode({'q': variant, 'limit': 5})}"
+            data, _ = http_get_json(url, self.limiter)
+            for item in (data or {}).get("data") or []:
+                name = item.get("name") or ""
+                if text_similarity(variant, name) >= 0.72:
+                    return {"id": item.get("id"), "name": name}
+        return None
+
+    def get_album(self, album_id: int) -> dict[str, Any] | None:
+        url = f"{DEEZER_API}/album/{album_id}"
+        data, _ = http_get_json(url, self.limiter)
+        if not isinstance(data, dict) or data.get("error"):
+            return None
+        genres = [
+            (g.get("name") or "").strip()
+            for g in ((data.get("genres") or {}).get("data") or [])
+            if (g.get("name") or "").strip()
+        ]
+        cover_url = data.get("cover_xl") or data.get("cover_big") or data.get("cover_medium")
+        return {
+            "release_date": extract_date(data.get("release_date")),
+            "genres": genres,
+            "cover_url": cover_url,
+            "title": data.get("title"),
+        }
+
+    def get_related_artists(self, artist_id: int, limit: int = 15) -> list[tuple[str, float, str | None]]:
+        url = f"{DEEZER_API}/artist/{artist_id}/related?limit={limit}"
+        data, _ = http_get_json(url, self.limiter)
+        items = (data or {}).get("data") or []
+        out: list[tuple[str, float, str | None]] = []
+        n = max(len(items), 1)
+        for idx, item in enumerate(items[:limit]):
             name = (item.get("name") or "").strip()
-            try:
-                count = int(item.get("count") or 0)
-            except (TypeError, ValueError):
-                count = 0
             if name:
-                result.append((name, count))
-        return result
+                # Deezer doesn't give similarity floats; assign descending rank 0.95..0.35.
+                score = round(0.95 - (0.60 * idx / max(n - 1, 1)), 3)
+                out.append((name, score, None))
+        return out
 
-    def track_similar(self, artist: str, title: str, limit: int = 10) -> list[tuple[str, str, float]]:
-        data = self._call({"method": "track.getSimilar", "artist": artist, "track": title, "limit": str(limit)})
-        tracks = ((data or {}).get("similartracks") or {}).get("track") or []
-        if isinstance(tracks, dict):
-            tracks = [tracks]
-        result = []
-        for item in tracks[:limit]:
-            sim_artist = ((item.get("artist") or {}).get("name") or "").strip()
-            sim_title = (item.get("name") or "").strip()
-            try:
-                match = float(item.get("match") or 0.0)
-            except (TypeError, ValueError):
-                match = 0.0
-            if sim_artist and sim_title:
-                result.append((sim_artist, sim_title, match))
-        return result
 
-    def artist_top_tags(self, artist: str, limit: int = 15) -> list[tuple[str, int]]:
-        data = self._call({"method": "artist.getTopTags", "artist": artist})
-        tags = ((data or {}).get("toptags") or {}).get("tag") or []
-        if isinstance(tags, dict):
-            tags = [tags]
-        result = []
-        for item in tags[:limit]:
-            name = (item.get("name") or "").strip()
-            try:
-                count = int(item.get("count") or 0)
-            except (TypeError, ValueError):
-                count = 0
-            if name:
-                result.append((name, count))
-        return result
+class VocaDbFamilyClient:
+    """Client for VocaDB, UtaiteDB, and TouhouDB (identical REST API)."""
 
-    def artist_similar(self, artist: str, limit: int = 15) -> list[tuple[str, float, str | None]]:
-        data = self._call({"method": "artist.getSimilar", "artist": artist, "limit": str(limit)})
-        artists = ((data or {}).get("similarartists") or {}).get("artist") or []
-        if isinstance(artists, dict):
-            artists = [artists]
-        result = []
-        for item in artists[:limit]:
-            name = (item.get("name") or "").strip()
-            mbid = (item.get("mbid") or "").strip() or None
+    def __init__(self, source_name: str, base_url: str, min_interval: float = 0.35) -> None:
+        self.source_name = source_name
+        self.base_url = base_url.rstrip("/")
+        self.limiter = RateLimiter(min_interval)
+
+    def _matches_artist(self, item: dict[str, Any], artist_variants: list[str]) -> bool:
+        if not artist_variants:
+            return True
+        pool: list[str] = []
+        artist_str = item.get("artistString") or ""
+        if artist_str:
+            pool.append(artist_str)
+        for part in item.get("artists") or []:
+            if isinstance(part, dict):
+                if part.get("name"):
+                    pool.append(str(part["name"]))
+                inner = part.get("artist") or {}
+                if isinstance(inner, dict):
+                    if inner.get("name"):
+                        pool.append(str(inner["name"]))
+                    if inner.get("additionalNames"):
+                        pool.extend(x.strip() for x in str(inner["additionalNames"]).split(",") if x.strip())
+        if item.get("name"):
+            pool.append(str(item["name"]))
+        if item.get("defaultName"):
+            pool.append(str(item["defaultName"]))
+        if item.get("additionalNames"):
+            pool.extend(x.strip() for x in str(item["additionalNames"]).split(",") if x.strip())
+
+        for variant in artist_variants:
+            v_low = variant.lower()
+            for candidate in pool:
+                c_low = candidate.lower()
+                if v_low in c_low or text_similarity(variant, candidate) >= 0.65:
+                    return True
+        return False
+
+    def _extract_tags(self, item: dict[str, Any]) -> list[tuple[str, int, str]]:
+        out: list[tuple[str, int, str]] = []
+        for entry in item.get("tags") or []:
+            tag_obj = entry.get("tag") or {}
+            name = (tag_obj.get("name") or "").strip()
+            cat = (tag_obj.get("categoryName") or "").strip()
             try:
-                match = float(item.get("match") or 0.0)
+                count = int(entry.get("count") or 1)
             except (TypeError, ValueError):
-                match = 0.0
-            if name:
-                result.append((name, match, mbid))
-        return result
+                count = 1
+            if name and count > 0 and cat.lower() not in VOCADB_SKIP_CATEGORIES:
+                out.append((name, count, cat))
+        return out
+
+    def _extract_date(self, item: dict[str, Any]) -> str | None:
+        dates: list[str] = []
+        for alb in item.get("albums") or []:
+            rd = alb.get("releaseDate") or {}
+            y = rd.get("year")
+            if isinstance(y, int) and 1990 <= y <= 2030:
+                m = rd.get("month")
+                d = rd.get("day")
+                if isinstance(m, int) and 1 <= m <= 12 and isinstance(d, int) and 1 <= d <= 31:
+                    dates.append(f"{y:04d}-{m:02d}-{d:02d}")
+                elif isinstance(m, int) and 1 <= m <= 12:
+                    dates.append(f"{y:04d}-{m:02d}")
+                else:
+                    dates.append(f"{y:04d}")
+        if dates:
+            dates.sort()
+            return dates[0]
+        return extract_date(item.get("publishDate")) or extract_date(item.get("releaseDate"))
+
+    def lookup_song(
+        self, artist_variants: list[str], title: str, duration_sec: float | None
+    ) -> dict[str, Any] | None:
+        params = {
+            "query": title,
+            "nameMatchMode": "Auto",
+            "sort": "RatingScore",
+            "maxResults": 8,
+            "fields": "Tags,MainPicture,Artists,Albums",
+        }
+        url = f"{self.base_url}/songs?{urllib.parse.urlencode(params)}"
+        data, _ = http_get_json(url, self.limiter)
+        items = (data or {}).get("items") or []
+        if not items:
+            return None
+
+        best: dict[str, Any] | None = None
+        best_score = 0.0
+        for item in items:
+            names = [str(item.get("name") or ""), str(item.get("defaultName") or "")]
+            if item.get("additionalNames"):
+                names.extend(x.strip() for x in str(item["additionalNames"]).split(","))
+            t_sim = max((text_similarity(title, n) for n in names if n), default=0.0)
+            if t_sim < 0.50:
+                continue
+            if not self._matches_artist(item, artist_variants):
+                continue
+            score = t_sim
+            dur = item.get("lengthSeconds")
+            if duration_sec and duration_sec > 0 and isinstance(dur, (int, float)) and dur > 0:
+                diff = abs(float(dur) - duration_sec)
+                if diff <= 10.0:
+                    score += 0.25
+                elif diff <= 30.0:
+                    score += 0.08
+                elif diff > 60.0:
+                    score -= 0.30
+            if item.get("tags"):
+                score += 0.05
+            if score > best_score:
+                best_score = score
+                best = item
+
+        if not best or best_score < 0.60:
+            return None
+        pic = best.get("mainPicture") or {}
+        cover_url = pic.get("urlOriginal") or pic.get("urlThumb") or pic.get("urlSmallThumb")
+        return {
+            "song_id": best.get("id"),
+            "tags": self._extract_tags(best),
+            "date": self._extract_date(best),
+            "cover_url": cover_url,
+        }
+
+    def lookup_artist(self, artist_variants: list[str]) -> dict[str, Any] | None:
+        for variant in artist_variants[:2]:
+            if len(variant) < 2:
+                continue
+            params = {
+                "query": variant,
+                "nameMatchMode": "Auto",
+                "sort": "FollowerCount",
+                "maxResults": 5,
+                "fields": "Tags,MainPicture,AdditionalNames",
+            }
+            url = f"{self.base_url}/artists?{urllib.parse.urlencode(params)}"
+            data, _ = http_get_json(url, self.limiter)
+            for item in (data or {}).get("items") or []:
+                names = [str(item.get("name") or ""), str(item.get("defaultName") or "")]
+                if item.get("additionalNames"):
+                    names.extend(x.strip() for x in str(item["additionalNames"]).split(","))
+                if any(
+                    norm_key(variant) == norm_key(n) or text_similarity(variant, n) >= 0.85
+                    for n in names
+                    if n
+                ):
+                    return {
+                        "artist_id": item.get("id"),
+                        "tags": self._extract_tags(item),
+                    }
+        return None
 
 
 class MusicBrainzClient:
     def __init__(self) -> None:
         # MusicBrainz policy: at most 1 request per second per IP.
-        self.limiter = RateLimiter(1.1)
+        self.limiter = RateLimiter(1.12)
 
-    def lookup_recording(self, artist: str, title: str, duration_sec: float | None) -> dict[str, Any] | None:
+    def lookup_recording(
+        self, artist_variants: list[str], title: str, duration_sec: float | None
+    ) -> dict[str, Any] | None:
         def esc(s: str) -> str:
             return s.replace('"', r'\"').strip()
 
         q_parts = [f'recording:"{esc(title)}"']
-        if artist:
-            q_parts.append(f'artist:"{esc(artist)}"')
+        if artist_variants:
+            q_parts.append(f'artist:"{esc(artist_variants[0])}"')
         query = " AND ".join(q_parts)
-        url = f"{MB_RECORDING_URL}?{urllib.parse.urlencode({'query': query, 'fmt': 'json', 'limit': 5})}"
+        url = f"{MB_API}/recording/?{urllib.parse.urlencode({'query': query, 'fmt': 'json', 'limit': 6})}"
         data, _ = http_get_json(url, self.limiter)
         recordings = (data or {}).get("recordings") or []
+        if not recordings and len(artist_variants) > 1:
+            query2 = f'recording:"{esc(title)}" AND artist:"{esc(artist_variants[1])}"'
+            url2 = f"{MB_API}/recording/?{urllib.parse.urlencode({'query': query2, 'fmt': 'json', 'limit': 6})}"
+            data2, _ = http_get_json(url2, self.limiter)
+            recordings = (data2 or {}).get("recordings") or []
         if not recordings:
             return None
 
-        best = None
+        best: dict[str, Any] | None = None
         best_score = -1.0
         for rec in recordings:
             score = float(rec.get("score") or 0.0)
+            if rec.get("video"):
+                score -= 18.0
             length_ms = rec.get("length")
             if duration_sec and duration_sec > 0 and isinstance(length_ms, (int, float)) and length_ms > 0:
                 diff = abs((length_ms / 1000.0) - duration_sec)
                 if diff <= 5.0:
-                    score += 15.0
+                    score += 16.0
                 elif diff <= 15.0:
-                    score += 5.0
+                    score += 6.0
                 elif diff > 45.0:
                     score -= 35.0
             if score > best_score:
@@ -366,15 +1014,14 @@ class MusicBrainzClient:
         dated_releases.sort(key=lambda pair: pair[0])
         chosen_release = dated_releases[0][1] if dated_releases else (releases[0] if releases else None)
         earliest_date = best.get("first-release-date") or (dated_releases[0][0] if dated_releases else "")
-        date_match = YEAR_RE.search(earliest_date or "")
-        clean_date = date_match.group(1) if date_match else None
+        clean_date = extract_date(earliest_date)
 
         artist_credits = best.get("artist-credit") or []
         mbid_artist = None
         if artist_credits and isinstance(artist_credits[0], dict):
-            mbid_artist = ((artist_credits[0].get("artist") or {}).get("id") or None)
+            mbid_artist = (artist_credits[0].get("artist") or {}).get("id") or None
 
-        tags = []
+        tags: list[tuple[str, int, str]] = []
         for item in best.get("tags") or []:
             name = (item.get("name") or "").strip()
             try:
@@ -382,7 +1029,7 @@ class MusicBrainzClient:
             except (TypeError, ValueError):
                 count = 1
             if name and count > 0:
-                tags.append((name, count))
+                tags.append((name, count, "tag"))
 
         return {
             "mbid_recording": best.get("id"),
@@ -392,17 +1039,313 @@ class MusicBrainzClient:
             "tags": tags,
         }
 
-    def fetch_cover(self, mbid_release: str) -> tuple[bytes | None, str | None, str]:
-        url = f"{CAA_URL}/{mbid_release}/front-500"
-        body, ctype, status = http_get(url, limiter=self.limiter, timeout=25.0, accept="image/jpeg,image/png,*/*")
-        if not body or status != 200:
-            return None, None, url
-        mime = ctype if ctype in ("image/jpeg", "image/png") else ("image/png" if body.startswith(b"\x89PNG") else "image/jpeg")
-        return body, mime, url
+    def lookup_artist(self, artist_variants: list[str], mbid_artist: str | None = None) -> dict[str, Any] | None:
+        if not mbid_artist:
+            for variant in artist_variants[:2]:
+                esc = variant.replace('"', r'\"').strip()
+                url = f"{MB_API}/artist/?{urllib.parse.urlencode({'query': f'artist:\"{esc}\"', 'fmt': 'json', 'limit': 3})}"
+                data, _ = http_get_json(url, self.limiter)
+                for item in (data or {}).get("artists") or []:
+                    score = float(item.get("score") or 0)
+                    name = item.get("name") or ""
+                    if score >= 85 and text_similarity(variant, name) >= 0.72:
+                        mbid_artist = item.get("id")
+                        break
+                if mbid_artist:
+                    break
+        if not mbid_artist:
+            return None
+
+        url = f"{MB_API}/artist/{mbid_artist}?inc=tags+genres+url-rels&fmt=json"
+        data, _ = http_get_json(url, self.limiter)
+        if not isinstance(data, dict) or not data.get("id"):
+            return None
+
+        tags: list[tuple[str, int, str]] = []
+        seen: set[str] = set()
+        for item in data.get("genres") or []:
+            name = (item.get("name") or "").strip()
+            try:
+                count = max(1, int(item.get("count") or 1))
+            except (TypeError, ValueError):
+                count = 1
+            if name:
+                tags.append((name, count, "Genres"))
+                seen.add(name.lower())
+        for item in data.get("tags") or []:
+            name = (item.get("name") or "").strip()
+            try:
+                count = int(item.get("count") or 1)
+            except (TypeError, ValueError):
+                count = 1
+            if name and count > 0 and name.lower() not in seen:
+                tags.append((name, count, "tag"))
+
+        wikidata_qid = None
+        for rel in data.get("relations") or []:
+            if rel.get("type") == "wikidata":
+                res = ((rel.get("url") or {}).get("resource") or "")
+                qm = QID_RE.search(res)
+                if qm:
+                    wikidata_qid = qm.group(1)
+                    break
+
+        return {
+            "mbid_artist": mbid_artist,
+            "tags": tags,
+            "wikidata_qid": wikidata_qid,
+        }
+
+
+class ListenBrainzClient:
+    def __init__(self) -> None:
+        self.limiter = RateLimiter(0.35)
+
+    def recording_metadata(self, mbid_recording: str) -> dict[str, Any] | None:
+        url = f"{LB_API}/metadata/recording/?recording_mbids={mbid_recording}&inc=artist+tag+release"
+        data, _ = http_get_json(url, self.limiter)
+        if not isinstance(data, dict) or not data:
+            return None
+        entry = data.get(mbid_recording) or next(iter(data.values()), None)
+        if not isinstance(entry, dict):
+            return None
+
+        tags: list[tuple[str, int, str, str]] = []
+        tag_block = entry.get("tag") or {}
+        for bucket, src_label in (
+            ("recording", "listenbrainz_recording"),
+            ("release_group", "listenbrainz_rg"),
+            ("artist", "listenbrainz_artist"),
+        ):
+            for item in tag_block.get(bucket) or []:
+                name = (item.get("tag") or "").strip()
+                try:
+                    count = max(1, int(item.get("count") or 1))
+                except (TypeError, ValueError):
+                    count = 1
+                if name:
+                    tags.append((name, count, src_label, "Genres" if item.get("genre_mbid") else "tag"))
+
+        release = entry.get("release") or {}
+        rel_year = extract_date(str(release.get("year") or ""))
+        rec_date = extract_date((entry.get("recording") or {}).get("first_release_date"))
+        caa_mbid = release.get("caa_release_mbid") or None
+
+        wikidata_qid = None
+        for a in (entry.get("artist") or {}).get("artists") or []:
+            rels = a.get("rels") or {}
+            wd = rels.get("wikidata") or ""
+            qm = QID_RE.search(wd)
+            if qm:
+                wikidata_qid = qm.group(1)
+                break
+
+        return {
+            "tags": tags,
+            "date": rec_date or rel_year,
+            "caa_release_mbid": caa_mbid,
+            "wikidata_qid": wikidata_qid,
+        }
+
+    def similar_artists(self, mbid_artist: str, limit: int = 15) -> list[tuple[str, float, str | None]]:
+        url = f"{LB_LABS_API}/similar-artists/json"
+        payload = [{"artist_mbids": [mbid_artist], "algorithm": LB_SIM_ARTISTS_ALGO}]
+        data, _ = http_post_json(url, self.limiter, payload)
+        if not isinstance(data, list) or not data:
+            return []
+        max_score = max(float(item.get("score") or 0.0) for item in data) or 1.0
+        out: list[tuple[str, float, str | None]] = []
+        for item in data[:limit]:
+            name = (item.get("name") or "").strip()
+            mbid = (item.get("artist_mbid") or "").strip() or None
+            try:
+                norm_score = round(float(item.get("score") or 0.0) / max_score, 4)
+            except (TypeError, ValueError):
+                norm_score = 0.0
+            if name:
+                out.append((name, norm_score, mbid))
+        return out
+
+    def similar_recordings(self, mbid_recording: str, limit: int = 10) -> list[tuple[str, str, float]]:
+        url = f"{LB_LABS_API}/similar-recordings/json"
+        payload = [{"recording_mbids": [mbid_recording], "algorithm": LB_SIM_RECORDINGS_ALGO}]
+        data, _ = http_post_json(url, self.limiter, payload)
+        if not isinstance(data, list) or not data:
+            return []
+        max_score = max(float(item.get("score") or 0.0) for item in data) or 1.0
+        out: list[tuple[str, str, float]] = []
+        for item in data[:limit]:
+            sim_artist = (item.get("artist_credit_name") or item.get("artist_name") or "").strip()
+            sim_title = (item.get("recording_name") or item.get("name") or "").strip()
+            try:
+                norm_score = round(float(item.get("score") or 0.0) / max_score, 4)
+            except (TypeError, ValueError):
+                norm_score = 0.0
+            if sim_artist and sim_title:
+                out.append((sim_artist, sim_title, norm_score))
+        return out
+
+
+class ItunesClient:
+    def __init__(self) -> None:
+        # iTunes Search API: ~20 req/min safely.
+        self.limiter = RateLimiter(3.1)
+
+    def lookup(
+        self, artist_variants: list[str], title: str, duration_sec: float | None
+    ) -> dict[str, Any] | None:
+        term = f"{artist_variants[0]} {title}".strip() if artist_variants else title.strip()
+        url = f"{ITUNES_API}?{urllib.parse.urlencode({'term': term, 'entity': 'song', 'limit': 5})}"
+        data, _ = http_get_json(url, self.limiter)
+        results = (data or {}).get("results") or []
+        if not results:
+            return None
+
+        best: dict[str, Any] | None = None
+        best_score = 0.0
+        for item in results:
+            it_title = item.get("trackName") or ""
+            it_artist = item.get("artistName") or ""
+            t_sim = text_similarity(title, it_title)
+            a_sim = max((text_similarity(v, it_artist) for v in artist_variants), default=0.5) if artist_variants else 0.5
+            score = t_sim * 0.55 + a_sim * 0.45
+            dur_ms = item.get("trackTimeMillis")
+            if duration_sec and duration_sec > 0 and isinstance(dur_ms, (int, float)) and dur_ms > 0:
+                diff = abs((float(dur_ms) / 1000.0) - duration_sec)
+                if diff <= 8.0:
+                    score += 0.14
+                elif diff > 45.0:
+                    score -= 0.30
+            if score > best_score and t_sim >= 0.45 and (not artist_variants or a_sim >= 0.35):
+                best_score = score
+                best = item
+
+        if not best or best_score < 0.62:
+            return None
+        art = (best.get("artworkUrl100") or "").replace("100x100bb", "600x600bb") or None
+        genre = (best.get("primaryGenreName") or "").strip() or None
+        return {
+            "genre": genre,
+            "date": extract_date(best.get("releaseDate")),
+            "cover_url": art,
+        }
+
+
+class WikidataClient:
+    def __init__(self) -> None:
+        self.limiter = RateLimiter(0.5)
+
+    def _sparql_genres(self, query: str) -> list[str]:
+        url = f"{WIKIDATA_SPARQL}?{urllib.parse.urlencode({'format': 'json', 'query': query})}"
+        data, _ = http_get_json(url, self.limiter, timeout=15.0)
+        bindings = ((data or {}).get("results") or {}).get("bindings") or []
+        genres: list[str] = []
+        seen: set[str] = set()
+        for row in bindings:
+            val = ((row.get("genreLabel") or {}).get("value") or "").strip()
+            if val and not re.fullmatch(r"Q\d+", val) and val.lower() not in seen:
+                genres.append(val)
+                seen.add(val.lower())
+        return genres
+
+    def lookup_artist_genres(
+        self,
+        artist_variants: list[str],
+        *,
+        wikidata_qid: str | None = None,
+        mbid_artist: str | None = None,
+    ) -> list[str]:
+        if wikidata_qid and QID_RE.fullmatch(wikidata_qid):
+            q = (
+                f"SELECT ?genreLabel WHERE {{ wd:{wikidata_qid} wdt:P136 ?genre. "
+                f'SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en,ru". }} }} LIMIT 12'
+            )
+            genres = self._sparql_genres(q)
+            if genres:
+                return genres
+
+        if mbid_artist:
+            q = (
+                f'SELECT ?genreLabel WHERE {{ ?item wdt:P434 "{mbid_artist}". '
+                f'?item wdt:P136 ?genre. SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en,ru". }} }} LIMIT 12'
+            )
+            genres = self._sparql_genres(q)
+            if genres:
+                return genres
+
+        for variant in artist_variants[:2]:
+            lang = "ru" if CYRILLIC_RE.search(variant) else "en"
+            params = {
+                "action": "wbsearchentities",
+                "search": variant,
+                "language": lang,
+                "format": "json",
+                "limit": 5,
+            }
+            url = f"{WIKIDATA_API}?{urllib.parse.urlencode(params)}"
+            data, _ = http_get_json(url, self.limiter, timeout=15.0)
+            for item in (data or {}).get("search") or []:
+                desc = (item.get("description") or "").lower()
+                label = item.get("label") or ""
+                if not any(hint in desc for hint in WIKIDATA_MUSIC_HINTS):
+                    continue
+                if text_similarity(variant, label) < 0.65:
+                    continue
+                qid = item.get("id") or ""
+                if QID_RE.fullmatch(qid):
+                    q = (
+                        f"SELECT ?genreLabel WHERE {{ wd:{qid} wdt:P136 ?genre. "
+                        f'SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en,ru". }} }} LIMIT 12'
+                    )
+                    genres = self._sparql_genres(q)
+                    if genres:
+                        return genres
+        return []
+
+
+class DiscogsClient:
+    """Optional client (active only when DISCOGS_TOKEN / --discogs-token is provided)."""
+
+    def __init__(self, token: str) -> None:
+        self.token = token.strip()
+        self.limiter = RateLimiter(1.1)
+
+    def lookup(self, artist_variants: list[str], title: str) -> dict[str, Any] | None:
+        q = f"{artist_variants[0]} {title}".strip() if artist_variants else title.strip()
+        url = f"{DISCOGS_API}/database/search?{urllib.parse.urlencode({'q': q, 'type': 'release', 'per_page': 5})}"
+        data, _ = http_get_json(
+            url,
+            self.limiter,
+            extra_headers={"Authorization": f"Discogs token={self.token}"},
+        )
+        results = (data or {}).get("results") or []
+        if not results:
+            return None
+        best = None
+        best_score = 0.0
+        for item in results:
+            it_title = item.get("title") or ""
+            t_sim = text_similarity(title, it_title)
+            a_sim = max((text_similarity(v, it_title) for v in artist_variants), default=0.5) if artist_variants else 0.5
+            score = t_sim * 0.55 + a_sim * 0.45
+            if score > best_score and t_sim >= 0.40:
+                best_score = score
+                best = item
+        if not best or best_score < 0.50:
+            return None
+        cover = best.get("cover_image") or ""
+        if "spacer.gif" in cover:
+            cover = ""
+        return {
+            "genres": [str(g).strip() for g in (best.get("genre") or []) if str(g).strip()],
+            "styles": [str(s).strip() for s in (best.get("style") or []) if str(s).strip()],
+            "date": extract_date(str(best.get("year") or "")),
+            "cover_url": cover or None,
+        }
 
 
 # ---------------------------------------------------------------------------
-# Tag reading & writing via mutagen
+# Local tag reading (mutagen -> scan cache -> ffprobe -> filename) & writing
 # ---------------------------------------------------------------------------
 
 def import_mutagen():
@@ -429,53 +1372,121 @@ def import_mutagen():
         return None
 
 
-def read_local_tags(path: Path, m: dict[str, Any]) -> dict[str, Any]:
+def load_scan_cache(cache_path: Path | None) -> dict[str, dict[str, Any]]:
+    if not cache_path or not cache_path.is_file():
+        return {}
+    try:
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            return {str(r["path"]).lower(): r for r in raw if isinstance(r, dict) and r.get("path")}
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {}
+
+
+def read_tags_ffprobe(path: Path) -> dict[str, Any]:
     info: dict[str, Any] = {
-        "artist": "",
-        "title": "",
-        "album": "",
-        "date": "",
-        "genre": "",
-        "has_cover": False,
-        "duration": None,
+        "artist": "", "title": "", "album": "", "date": "", "genre": "",
+        "has_cover": False, "duration": None,
+    }
+    if not shutil.which("ffprobe"):
+        return info
+    try:
+        proc = subprocess.run(
+            ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            return info
+        data = json.loads(proc.stdout)
+        fmt = data.get("format") or {}
+        dur = fmt.get("duration")
+        if dur is not None:
+            info["duration"] = float(dur)
+        tags: dict[str, str] = {}
+        for k, v in (fmt.get("tags") or {}).items():
+            tags[k.lower()] = str(v)
+        for st in data.get("streams") or []:
+            if st.get("codec_type") == "video":
+                info["has_cover"] = True
+            for k, v in (st.get("tags") or {}).items():
+                tags.setdefault(k.lower(), str(v))
+        info["artist"] = tags.get("artist") or tags.get("album_artist") or ""
+        info["title"] = tags.get("title") or ""
+        info["album"] = tags.get("album") or ""
+        info["date"] = tags.get("date") or tags.get("year") or ""
+        info["genre"] = tags.get("genre") or ""
+        if tags.get("metadata_block_picture"):
+            info["has_cover"] = True
+    except (OSError, subprocess.SubprocessError, ValueError, json.JSONDecodeError):
+        pass
+    return info
+
+
+def read_local_tags(
+    path: Path,
+    m: dict[str, Any] | None,
+    scan_cache: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    info: dict[str, Any] = {
+        "artist": "", "title": "", "album": "", "date": "", "genre": "",
+        "has_cover": False, "duration": None,
     }
     ext = path.suffix.lower()
-    audio = m["mutagen"].File(str(path))
-    if audio is not None and getattr(audio, "info", None) is not None:
-        length = getattr(audio.info, "length", None)
-        if isinstance(length, (int, float)) and length > 0:
-            info["duration"] = float(length)
-
-    if ext in (".opus", ".ogg", ".oga", ".flac") and audio is not None and audio.tags is not None:
-        tags = audio.tags
-        info["artist"] = (tags.get("artist") or [""])[0]
-        info["title"] = (tags.get("title") or [""])[0]
-        info["album"] = (tags.get("album") or [""])[0]
-        info["date"] = (tags.get("date") or tags.get("year") or [""])[0]
-        info["genre"] = (tags.get("genre") or [""])[0]
-        if ext == ".flac":
-            info["has_cover"] = bool(getattr(audio, "pictures", []))
+    if m is not None:
+        audio = m["mutagen"].File(str(path))
+        if audio is not None and getattr(audio, "info", None) is not None:
+            length = getattr(audio.info, "length", None)
+            if isinstance(length, (int, float)) and length > 0:
+                info["duration"] = float(length)
+        if ext in (".opus", ".ogg", ".oga", ".flac") and audio is not None and audio.tags is not None:
+            tags = audio.tags
+            info["artist"] = (tags.get("artist") or [""])[0]
+            info["title"] = (tags.get("title") or [""])[0]
+            info["album"] = (tags.get("album") or [""])[0]
+            info["date"] = (tags.get("date") or tags.get("year") or [""])[0]
+            info["genre"] = (tags.get("genre") or [""])[0]
+            if ext == ".flac":
+                info["has_cover"] = bool(getattr(audio, "pictures", []))
+            else:
+                info["has_cover"] = bool(tags.get("metadata_block_picture"))
+        elif ext == ".mp3":
+            try:
+                id3 = m["ID3"](str(path))
+                info["artist"] = str(id3.get("TPE1", "")) or ""
+                info["title"] = str(id3.get("TIT2", "")) or ""
+                info["album"] = str(id3.get("TALB", "")) or ""
+                info["date"] = str(id3.get("TDRC", "")) or ""
+                info["genre"] = str(id3.get("TCON", "")) or ""
+                info["has_cover"] = any(k.startswith("APIC") for k in id3.keys())
+            except m["ID3NoHeaderError"]:
+                pass
+        elif ext == ".m4a" and audio is not None and audio.tags is not None:
+            tags = audio.tags
+            info["artist"] = (tags.get("\xa9ART") or [""])[0]
+            info["title"] = (tags.get("\xa9nam") or [""])[0]
+            info["album"] = (tags.get("\xa9alb") or [""])[0]
+            info["date"] = (tags.get("\xa9day") or [""])[0]
+            info["genre"] = (tags.get("\xa9gen") or [""])[0]
+            info["has_cover"] = bool(tags.get("covr"))
+    else:
+        cached = scan_cache.get(str(path).lower())
+        if cached:
+            info["artist"] = str(cached.get("artist") or "")
+            info["title"] = str(cached.get("title") or "")
+            info["album"] = str(cached.get("album") or "")
+            info["date"] = str(cached.get("date") or cached.get("year") or "")
+            info["genre"] = str(cached.get("genre") or "")
+            info["has_cover"] = bool(cached.get("has_cover"))
+            dur = cached.get("duration")
+            if isinstance(dur, (int, float)) and dur > 0:
+                info["duration"] = float(dur)
         else:
-            info["has_cover"] = bool(tags.get("metadata_block_picture"))
-    elif ext == ".mp3":
-        try:
-            id3 = m["ID3"](str(path))
-            info["artist"] = str(id3.get("TPE1", "")) or ""
-            info["title"] = str(id3.get("TIT2", "")) or ""
-            info["album"] = str(id3.get("TALB", "")) or ""
-            info["date"] = str(id3.get("TDRC", "")) or ""
-            info["genre"] = str(id3.get("TCON", "")) or ""
-            info["has_cover"] = any(k.startswith("APIC") for k in id3.keys())
-        except m["ID3NoHeaderError"]:
-            pass
-    elif ext == ".m4a" and audio is not None and audio.tags is not None:
-        tags = audio.tags
-        info["artist"] = (tags.get("\xa9ART") or [""])[0]
-        info["title"] = (tags.get("\xa9nam") or [""])[0]
-        info["album"] = (tags.get("\xa9alb") or [""])[0]
-        info["date"] = (tags.get("\xa9day") or [""])[0]
-        info["genre"] = (tags.get("\xa9gen") or [""])[0]
-        info["has_cover"] = bool(tags.get("covr"))
+            info = read_tags_ffprobe(path)
 
     if not info["artist"] or not info["title"]:
         fa, ft = guess_artist_title(path)
@@ -508,7 +1519,7 @@ def write_base_tags(
             changed = True
         if cover_bytes and (overwrite or not audio.get("metadata_block_picture")):
             pic = m["Picture"]()
-            pic.type = 3  # front cover
+            pic.type = 3
             pic.mime = cover_mime or "image/jpeg"
             pic.data = cover_bytes
             audio["metadata_block_picture"] = [base64.b64encode(pic.write()).decode("ascii")]
@@ -578,70 +1589,138 @@ def write_base_tags(
 
 
 # ---------------------------------------------------------------------------
-# Main processing loop
+# Diverse sampling & reporting
 # ---------------------------------------------------------------------------
 
-def get_artist_lastfm_cached(
-    conn: sqlite3.Connection,
-    lfm: LastFmClient,
-    artist_name: str,
-) -> tuple[list[tuple[str, int]], list[tuple[str, float, str | None]]]:
-    key = norm_key(artist_name)
-    row = conn.execute(
-        "SELECT top_tags_json, similar_json FROM artists_cache WHERE artist_key = ?",
-        (key,),
-    ).fetchone()
-    if row:
-        return json.loads(row["top_tags_json"] or "[]"), json.loads(row["similar_json"] or "[]")
+def select_diverse_files(
+    files: list[Path],
+    scan_cache: dict[str, dict[str, Any]],
+    limit: int,
+) -> list[Path]:
+    """Pick up to `limit` tracks from distinct artists, prioritizing the real niche profile."""
+    if limit <= 0:
+        return files
+    chosen: list[Path] = []
+    used_paths: set[str] = set()
+    used_artists: set[str] = set()
 
-    top_tags = lfm.artist_top_tags(artist_name)
-    similar = lfm.artist_similar(artist_name)
-    ts = now_iso()
-    conn.execute(
-        """
-        INSERT INTO artists_cache(artist_key, artist_name, top_tags_json, similar_json, updated_at)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(artist_key) DO UPDATE SET
-          top_tags_json = excluded.top_tags_json,
-          similar_json = excluded.similar_json,
-          updated_at = excluded.updated_at
-        """,
-        (key, artist_name, json.dumps(top_tags, ensure_ascii=False), json.dumps(similar, ensure_ascii=False), ts),
-    )
-    for sim_name, match, mbid in similar:
-        conn.execute(
-            """
-            INSERT INTO similar_artists(artist, similar_artist, match_score, mbid, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(artist, similar_artist) DO UPDATE SET
-              match_score = excluded.match_score,
-              mbid = COALESCE(excluded.mbid, similar_artists.mbid),
-              updated_at = excluded.updated_at
-            """,
-            (artist_name, sim_name, match, mbid, ts),
-        )
-    return top_tags, similar
+    def get_artist_label(p: Path) -> str:
+        sc = scan_cache.get(str(p).lower())
+        if sc and sc.get("artist"):
+            return str(sc["artist"])
+        return guess_artist_title(p)[0]
 
+    artist_index: list[tuple[Path, str, str]] = []
+    for p in files:
+        a = get_artist_label(p)
+        artist_index.append((p, a, a.lower()))
+
+    for target in DIVERSE_SAMPLE_ARTISTS:
+        if len(chosen) >= limit:
+            break
+        t_low = target.lower()
+        for p, a, a_low in artist_index:
+            p_key = str(p).lower()
+            if p_key in used_paths:
+                continue
+            if t_low in a_low:
+                chosen.append(p)
+                used_paths.add(p_key)
+                used_artists.add(a_low)
+                break
+
+    # Top up with any remaining distinct artists.
+    for p, a, a_low in artist_index:
+        if len(chosen) >= limit:
+            break
+        p_key = str(p).lower()
+        if p_key in used_paths or (a_low and a_low in used_artists):
+            continue
+        chosen.append(p)
+        used_paths.add(p_key)
+        if a_low:
+            used_artists.add(a_low)
+    return chosen
+
+
+def print_stats(conn: sqlite3.Connection) -> None:
+    total = conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
+    if total == 0:
+        print("База пуста — треков ещё нет.")
+        return
+    with_genre = conn.execute("SELECT COUNT(*) FROM tracks WHERE genre IS NOT NULL AND genre != ''").fetchone()[0]
+    with_date = conn.execute("SELECT COUNT(*) FROM tracks WHERE date IS NOT NULL AND date != ''").fetchone()[0]
+    with_cover = conn.execute("SELECT COUNT(*) FROM tracks WHERE cover_url IS NOT NULL AND cover_url != ''").fetchone()[0]
+    with_tags = conn.execute("SELECT COUNT(DISTINCT track_path) FROM track_tags").fetchone()[0]
+    sim_artists = conn.execute("SELECT COUNT(*) FROM similar_artists").fetchone()[0]
+    uniq_sim_src = conn.execute("SELECT COUNT(DISTINCT artist) FROM similar_artists").fetchone()[0]
+    print(f"\n=== Статистика базы (треков: {total}) ===")
+    print(f"  Жанр выбран:        {with_genre:4d} / {total} ({100.0 * with_genre / total:.1f}%)")
+    print(f"  Любые теги:         {with_tags:4d} / {total} ({100.0 * with_tags / total:.1f}%)")
+    print(f"  Год / дата:         {with_date:4d} / {total} ({100.0 * with_date / total:.1f}%)")
+    print(f"  URL обложки:        {with_cover:4d} / {total} ({100.0 * with_cover / total:.1f}%)")
+    print(f"  Похожих артистов:   {sim_artists} связей для {uniq_sim_src} исполнителей")
+
+    print("\n--- Покрытие тегами по источникам ---")
+    for row in conn.execute(
+        "SELECT source, COUNT(DISTINCT track_path) AS trk, COUNT(*) AS cnt "
+        "FROM track_tags GROUP BY source ORDER BY trk DESC, cnt DESC"
+    ):
+        print(f"  {row['source']:24s} треков: {row['trk']:4d} | тегов: {row['cnt']}")
+
+    print("\n--- Топ-20 тегов ---")
+    for row in conn.execute(
+        "SELECT LOWER(tag) AS t, COUNT(DISTINCT track_path) AS c "
+        "FROM track_tags GROUP BY LOWER(tag) ORDER BY c DESC LIMIT 20"
+    ):
+        print(f"  {row['t']:26s} {row['c']}")
+
+    print("\n--- Примеры похожих артистов ---")
+    for row in conn.execute(
+        "SELECT artist, source, GROUP_CONCAT(similar_artist, ', ') AS sims FROM ("
+        "  SELECT artist, source, similar_artist FROM similar_artists ORDER BY match_score DESC"
+        ") GROUP BY artist, source LIMIT 12"
+    ):
+        sims = (row["sims"] or "")[:110]
+        print(f"  {row['artist']} [{row['source']}]: {sims}")
+
+
+# ---------------------------------------------------------------------------
+# CLI & main enrichment cascade
+# ---------------------------------------------------------------------------
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="Обогащение метаданных локальной коллекции (Last.fm + MusicBrainz + Cover Art Archive + mutagen)."
+        description="Обогащение метаданных локальной коллекции через бесплатный каскад из 9–10 источников (без Last.fm)."
     )
     p.add_argument("--music-dir", type=Path, default=Path(r"F:\musiclist"), help="Папка с музыкой (по умолчанию F:\\musiclist)")
     p.add_argument("--db", type=Path, default=None, help="Путь к SQLite-базе (по умолчанию <music-dir>\\metadata.db)")
-    p.add_argument("--lastfm-key", default=os.environ.get("LASTFM_API_KEY", ""), help="API-ключ Last.fm (или переменная LASTFM_API_KEY)")
-    p.add_argument("--skip-lastfm", action="store_true", help="Не запрашивать Last.fm")
-    p.add_argument("--skip-musicbrainz", action="store_true", help="Не запрашивать MusicBrainz")
-    p.add_argument("--skip-covers", action="store_true", help="Не скачивать обложки с Cover Art Archive")
+    p.add_argument(
+        "--scan-cache",
+        type=Path,
+        default=Path("target/music-export/local-scan-cache.json"),
+        help="Кеш локального скана (резервный источник тегов, если нет mutagen)",
+    )
+    p.add_argument("--discogs-token", default=os.environ.get("DISCOGS_TOKEN", ""), help="Опциональный бесплатный токен Discogs (или DISCOGS_TOKEN)")
+    p.add_argument("--sources", default="all", help="Список источников через запятую или 'all'")
+    p.add_argument("--force-all-sources", action="store_true", help="Опрашивать iTunes и Wikidata даже если данные уже найдены")
+    p.add_argument("--skip-covers", action="store_true", help="Не скачивать байты обложек для вшивания (URL всё равно сохраняется)")
     p.add_argument("--dry-run", action="store_true", help="Сохранить данные в SQLite, но не менять аудиофайлы")
     p.add_argument("--no-write-tags", action="store_true", help="Только заполнить SQLite-базу, не писать теги в файлы")
     p.add_argument("--overwrite", action="store_true", help="Перезаписывать уже существующие date/genre/обложки")
     p.add_argument("--limit", type=int, default=0, help="Обработать не более N треков за запуск (0 = все)")
+    p.add_argument("--sample-diverse", action="store_true", help="Выбрать разные нишевые артисты для показательного теста")
     p.add_argument("--init-db-only", action="store_true", help="Только создать схему SQLite и выйти")
+    p.add_argument("--stats", action="store_true", help="Показать статистику уже заполненной SQLite-базы и выйти")
     return p.parse_args()
 
 
 def main() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
     args = parse_args()
     db_path = args.db or (args.music_dir / "metadata.db")
     conn = open_db(db_path)
@@ -653,64 +1732,117 @@ def main() -> None:
         conn.close()
         return
 
+    if args.stats:
+        print_stats(conn)
+        conn.close()
+        return
+
     if not args.music_dir.is_dir():
         print(f"Папка не найдена: {args.music_dir}", file=sys.stderr)
         raise SystemExit(1)
 
     m = import_mutagen()
-    if m is None:
+    write_tags = not (args.dry_run or args.no_write_tags)
+    if write_tags and m is None:
         print(
-            "Ошибка: библиотека mutagen не установлена. Установите её командой:\n"
-            "  pip install mutagen",
+            "Ошибка: для записи тегов в аудиофайлы нужна библиотека mutagen.\n"
+            "Варианты:\n"
+            "  1) Установить: pip install mutagen\n"
+            "  2) Или запустить только в SQLite: --no-write-tags (или --dry-run)",
             file=sys.stderr,
         )
         raise SystemExit(1)
 
-    write_tags = not (args.dry_run or args.no_write_tags)
-    use_lastfm = not args.skip_lastfm and bool(args.lastfm_key.strip())
-    if not args.skip_lastfm and not args.lastfm_key.strip():
-        print(
-            "Внимание: LASTFM_API_KEY не задан — пропускаю запросы к Last.fm "
-            "(MusicBrainz и Cover Art Archive продолжат работу)."
-        )
+    if args.sources.strip().lower() == "all":
+        enabled = set(ALL_SOURCES)
+    else:
+        enabled = {s.strip().lower() for s in args.sources.split(",") if s.strip()}
 
-    lfm = LastFmClient(args.lastfm_key.strip()) if use_lastfm else None
-    mb = MusicBrainzClient() if not args.skip_musicbrainz else None
+    discogs_token = (args.discogs_token or "").strip()
+    if not discogs_token:
+        enabled.discard("discogs")
 
-    files = sorted(p for p in args.music_dir.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED_EXTS)
-    print(f"Найдено аудиофайлов: {len(files)}. База: {db_path}")
+    deezer = DeezerClient() if "deezer" in enabled else None
+    vocadb = VocaDbFamilyClient("vocadb", VOCADB_API) if "vocadb" in enabled else None
+    utaitedb = VocaDbFamilyClient("utaitedb", UTAITEDB_API) if "utaitedb" in enabled else None
+    touhoudb = VocaDbFamilyClient("touhoudb", TOUHOUDB_API) if "touhoudb" in enabled else None
+    mb = MusicBrainzClient() if "musicbrainz" in enabled else None
+    lb = ListenBrainzClient() if "listenbrainz" in enabled else None
+    itunes = ItunesClient() if "itunes" in enabled else None
+    wikidata = WikidataClient() if "wikidata" in enabled else None
+    discogs = DiscogsClient(discogs_token) if ("discogs" in enabled and discogs_token) else None
+    cover_limiter = RateLimiter(0.5)
+
+    scan_cache = load_scan_cache(args.scan_cache)
+    all_files = sorted(p for p in args.music_dir.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED_EXTS)
+    files = select_diverse_files(all_files, scan_cache, args.limit) if args.sample_diverse else all_files
+
+    active_names = sorted(enabled)
+    print(f"Найдено аудиофайлов: {len(all_files)} | к обработке: {len(files)} | база: {db_path}")
+    print(f"Источники ({len(active_names)}): {', '.join(active_names)}")
+    if m is None:
+        print("Режим без mutagen: теги читаются из local-scan-cache.json / ffprobe (только SQLite).")
+    if not discogs_token:
+        print("Discogs отключён (опционально: задайте DISCOGS_TOKEN для глубоких андерграунд-стилей).")
 
     processed = 0
     written_count = 0
     covers_embedded = 0
+    source_hits: Counter[str] = Counter()
+
+    def add_tag(
+        path_str: str,
+        weighted_tags: list[tuple[str, int, str, str]],
+        tag: str,
+        weight: int,
+        source: str,
+        category: str = "",
+    ) -> None:
+        clean = (tag or "").strip()
+        if not clean:
+            return
+        conn.execute(
+            "INSERT OR REPLACE INTO track_tags(track_path, tag, weight, source, category) VALUES (?, ?, ?, ?, ?)",
+            (path_str, clean, max(1, int(weight or 1)), source, category or ""),
+        )
+        weighted_tags.append((clean, max(1, int(weight or 1)), source, category or ""))
+
     for path in files:
         if args.limit and processed >= args.limit:
             break
         path_str = str(path)
         existing = conn.execute("SELECT * FROM tracks WHERE path = ?", (path_str,)).fetchone()
-        need_lfm = bool(lfm) and (not existing or not existing["lastfm_done"])
-        need_mb = bool(mb) and (not existing or not existing["mb_done"])
-        if existing and not need_lfm and not need_mb and (not write_tags or existing["tags_written"]):
-            continue
-
-        try:
-            meta = read_local_tags(path, m)
-            artist = meta["artist"].strip()
-            title = meta["title"].strip()
-            p_artist = primary_artist_name(artist) if artist else ""
-            if not title:
+        if existing and not args.overwrite and (not write_tags or existing["tags_written"]):
+            done_prev = set(json.loads(existing["sources_done_json"] or "[]"))
+            if "cascade_v2" in done_prev:
                 continue
 
-            date = (existing["date"] if existing else None) or (meta["date"].strip() or None)
-            genre = (existing["genre"] if existing else None) or (meta["genre"].strip() or None)
+        try:
+            meta = read_local_tags(path, m, scan_cache)
+            artist = (meta["artist"] or "").strip()
+            title_raw = (meta["title"] or "").strip()
+            if not title_raw:
+                continue
+            artist_variants = clean_artist_variants(artist)
+            primary_artist = artist_variants[0] if artist_variants else artist
+            artist_key = norm_key(primary_artist)
+            clean_title = clean_title_for_query(title_raw, artist)
+            duration = meta["duration"]
+
+            date = extract_date(existing["date"] if existing else None) or extract_date(meta["date"])
+            genre = (existing["genre"] if existing else None) or ((meta["genre"] or "").strip() or None)
             mbid_rec = existing["mbid_recording"] if existing else None
             mbid_rel = existing["mbid_release"] if existing else None
             mbid_art = existing["mbid_artist"] if existing else None
+            dz_track_id = existing["deezer_track_id"] if existing else None
+            dz_artist_id = existing["deezer_artist_id"] if existing else None
+            voca_song_id = existing["vocadb_song_id"] if existing else None
             cover_url = existing["cover_url"] if existing else None
             cover_mime = existing["cover_mime"] if existing else None
+            cover_source = existing["cover_source"] if existing else None
             cover_done = bool(existing["cover_embedded"]) if existing else bool(meta["has_cover"])
-            lastfm_done = bool(existing["lastfm_done"]) if existing else False
-            mb_done = bool(existing["mb_done"]) if existing else False
+            caa_rel_mbid = None
+            wikidata_qid = None
 
             conn.execute(
                 """
@@ -723,53 +1855,239 @@ def main() -> None:
                   duration = excluded.duration,
                   updated_at = excluded.updated_at
                 """,
-                (path_str, artist, title, meta["album"], meta["duration"], date, genre, int(cover_done), now_iso()),
+                (path_str, artist, title_raw, meta["album"], duration, date, genre, int(cover_done), now_iso()),
             )
 
-            weighted_tags: list[tuple[str, int, str]] = []
+            weighted_tags: list[tuple[str, int, str, str]] = []
+            hit_sources: list[str] = []
 
-            if need_lfm and lfm and p_artist:
-                t_tags = lfm.track_top_tags(p_artist, title)
-                for tag, weight in t_tags:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO track_tags(track_path, tag, weight, source) VALUES (?, ?, ?, 'lastfm_track')",
-                        (path_str, tag, weight),
-                    )
-                    weighted_tags.append((tag, weight, "lastfm_track"))
+            # --- 1. Deezer ---
+            if deezer:
+                dz_hit = deezer.search_track(artist_variants, clean_title, duration)
+                if dz_hit:
+                    dz_track_id = dz_hit.get("track_id")
+                    dz_artist_id = dz_hit.get("artist_id")
+                    hit_sources.append("deezer")
+                    source_hits["deezer"] += 1
+                    if not cover_url and dz_hit.get("album_cover"):
+                        cover_url = dz_hit["album_cover"]
+                        cover_source = "deezer"
+                    alb_id = dz_hit.get("album_id")
+                    if alb_id:
+                        ckey = f"deezer:album:{alb_id}"
+                        alb = get_album_cache(conn, ckey)
+                        if alb is None:
+                            alb = deezer.get_album(int(alb_id)) or {}
+                            set_album_cache(conn, ckey, alb)
+                        if not date and alb.get("release_date"):
+                            date = alb["release_date"]
+                        if not cover_url and alb.get("cover_url"):
+                            cover_url = alb["cover_url"]
+                            cover_source = "deezer"
+                        for g in alb.get("genres") or []:
+                            add_tag(path_str, weighted_tags, g, 10, "deezer", "Genres")
+                elif artist_variants:
+                    # Fallback artist search to still populate related artists.
+                    dz_a = get_artist_cache(conn, artist_key, "deezer_artist")
+                    if dz_a is None:
+                        dz_a = deezer.search_artist(artist_variants) or {}
+                        set_artist_cache(conn, artist_key, "deezer_artist", primary_artist, dz_a)
+                    dz_artist_id = dz_a.get("id") if isinstance(dz_a, dict) else None
 
-                for sim_a, sim_t, match in lfm.track_similar(p_artist, title):
-                    conn.execute(
-                        "INSERT OR REPLACE INTO similar_tracks(track_path, similar_artist, similar_title, match_score) VALUES (?, ?, ?, ?)",
-                        (path_str, sim_a, sim_t, match),
-                    )
+                if dz_artist_id and primary_artist:
+                    rel = get_artist_cache(conn, artist_key, "deezer_related")
+                    if rel is None:
+                        rel = deezer.get_related_artists(int(dz_artist_id))
+                        set_artist_cache(conn, artist_key, "deezer_related", primary_artist, rel)
+                    if rel:
+                        store_similar_artists(conn, primary_artist, "deezer", rel)
+                        source_hits["deezer_related"] += 1
 
-                a_tags, _ = get_artist_lastfm_cached(conn, lfm, p_artist)
-                for tag, weight in a_tags:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO track_tags(track_path, tag, weight, source) VALUES (?, ?, ?, 'lastfm_artist')",
-                        (path_str, tag, weight),
-                    )
-                    weighted_tags.append((tag, weight, "lastfm_artist"))
-                lastfm_done = True
+            # --- 2–4. VocaDB / UtaiteDB / TouhouDB ---
+            if vocadb and should_query_vocadb(artist, title_raw, len(weighted_tags), bool(cover_url), bool(date)):
+                vhit = vocadb.lookup_song(artist_variants, clean_title, duration)
+                if vhit:
+                    voca_song_id = vhit.get("song_id")
+                    hit_sources.append("vocadb")
+                    source_hits["vocadb"] += 1
+                    if not date and vhit.get("date"):
+                        date = vhit["date"]
+                    if not cover_url and vhit.get("cover_url"):
+                        cover_url = vhit["cover_url"]
+                        cover_source = "vocadb"
+                    for tname, cnt, cat in vhit.get("tags") or []:
+                        add_tag(path_str, weighted_tags, tname, cnt, "vocadb_song", cat)
+                if artist_variants:
+                    va = get_artist_cache(conn, artist_key, "vocadb_artist")
+                    if va is None:
+                        va = vocadb.lookup_artist(artist_variants) or {}
+                        set_artist_cache(conn, artist_key, "vocadb_artist", primary_artist, va)
+                    if isinstance(va, dict) and va.get("tags"):
+                        if "vocadb" not in hit_sources:
+                            hit_sources.append("vocadb_artist")
+                        source_hits["vocadb_artist"] += 1
+                        for tname, cnt, cat in va["tags"]:
+                            add_tag(path_str, weighted_tags, tname, cnt, "vocadb_artist", cat)
 
-            cover_bytes = None
-            if need_mb and mb:
-                mb_hit = mb.lookup_recording(p_artist, title, meta["duration"])
+            if utaitedb and should_query_vocadb(artist, title_raw, len(weighted_tags), bool(cover_url), bool(date)):
+                uhit = utaitedb.lookup_song(artist_variants, clean_title, duration)
+                if uhit:
+                    hit_sources.append("utaitedb")
+                    source_hits["utaitedb"] += 1
+                    if not voca_song_id:
+                        voca_song_id = uhit.get("song_id")
+                    if not date and uhit.get("date"):
+                        date = uhit["date"]
+                    if not cover_url and uhit.get("cover_url"):
+                        cover_url = uhit["cover_url"]
+                        cover_source = "utaitedb"
+                    for tname, cnt, cat in uhit.get("tags") or []:
+                        add_tag(path_str, weighted_tags, tname, cnt, "utaitedb_song", cat)
+                if artist_variants:
+                    ua = get_artist_cache(conn, artist_key, "utaitedb_artist")
+                    if ua is None:
+                        ua = utaitedb.lookup_artist(artist_variants) or {}
+                        set_artist_cache(conn, artist_key, "utaitedb_artist", primary_artist, ua)
+                    if isinstance(ua, dict) and ua.get("tags"):
+                        if "utaitedb" not in hit_sources:
+                            hit_sources.append("utaitedb_artist")
+                        source_hits["utaitedb_artist"] += 1
+                        for tname, cnt, cat in ua["tags"]:
+                            add_tag(path_str, weighted_tags, tname, cnt, "utaitedb_artist", cat)
+
+            if touhoudb and should_query_touhoudb(artist, title_raw, len(weighted_tags)):
+                thit = touhoudb.lookup_song(artist_variants, clean_title, duration)
+                if thit:
+                    hit_sources.append("touhoudb")
+                    source_hits["touhoudb"] += 1
+                    if not date and thit.get("date"):
+                        date = thit["date"]
+                    if not cover_url and thit.get("cover_url"):
+                        cover_url = thit["cover_url"]
+                        cover_source = "touhoudb"
+                    for tname, cnt, cat in thit.get("tags") or []:
+                        add_tag(path_str, weighted_tags, tname, cnt, "touhoudb_song", cat)
+
+            # --- 5. MusicBrainz ---
+            if mb:
+                mb_hit = mb.lookup_recording(artist_variants, clean_title, duration)
                 if mb_hit:
-                    mbid_rec = mb_hit["mbid_recording"]
-                    mbid_rel = mb_hit["mbid_release"]
-                    mbid_art = mb_hit["mbid_artist"]
-                    if not date and mb_hit["date"]:
+                    mbid_rec = mb_hit.get("mbid_recording")
+                    mbid_rel = mb_hit.get("mbid_release")
+                    mbid_art = mb_hit.get("mbid_artist")
+                    hit_sources.append("musicbrainz")
+                    source_hits["musicbrainz"] += 1
+                    if not date and mb_hit.get("date"):
                         date = mb_hit["date"]
-                    for tag, weight in mb_hit["tags"]:
-                        conn.execute(
-                            "INSERT OR REPLACE INTO track_tags(track_path, tag, weight, source) VALUES (?, ?, ?, 'musicbrainz')",
-                            (path_str, tag, weight),
-                        )
-                        weighted_tags.append((tag, weight, "musicbrainz"))
-                    if not args.skip_covers and mbid_rel and (args.overwrite or not meta["has_cover"]):
-                        cover_bytes, cover_mime, cover_url = mb.fetch_cover(mbid_rel)
-                mb_done = True
+                    for tname, cnt, cat in mb_hit.get("tags") or []:
+                        add_tag(path_str, weighted_tags, tname, cnt, "musicbrainz_recording", cat)
+
+                if artist_variants:
+                    mba = get_artist_cache(conn, artist_key, "musicbrainz_artist")
+                    if mba is None:
+                        mba = mb.lookup_artist(artist_variants, mbid_art) or {}
+                        set_artist_cache(conn, artist_key, "musicbrainz_artist", primary_artist, mba)
+                    if isinstance(mba, dict) and mba:
+                        if not mbid_art and mba.get("mbid_artist"):
+                            mbid_art = mba["mbid_artist"]
+                        if not wikidata_qid and mba.get("wikidata_qid"):
+                            wikidata_qid = mba["wikidata_qid"]
+                        if mba.get("tags"):
+                            source_hits["musicbrainz_artist"] += 1
+                            if "musicbrainz" not in hit_sources:
+                                hit_sources.append("musicbrainz_artist")
+                            for tname, cnt, cat in mba["tags"]:
+                                add_tag(path_str, weighted_tags, tname, cnt, "musicbrainz_artist", cat)
+
+            # --- 6. ListenBrainz ---
+            if lb and mbid_rec:
+                lb_meta = lb.recording_metadata(mbid_rec)
+                if lb_meta:
+                    hit_sources.append("listenbrainz")
+                    source_hits["listenbrainz"] += 1
+                    if not date and lb_meta.get("date"):
+                        date = lb_meta["date"]
+                    if lb_meta.get("caa_release_mbid"):
+                        caa_rel_mbid = lb_meta["caa_release_mbid"]
+                    if not wikidata_qid and lb_meta.get("wikidata_qid"):
+                        wikidata_qid = lb_meta["wikidata_qid"]
+                    for tname, cnt, src_label, cat in lb_meta.get("tags") or []:
+                        add_tag(path_str, weighted_tags, tname, cnt, src_label, cat)
+
+                sim_recs = lb.similar_recordings(mbid_rec)
+                for sim_a, sim_t, score in sim_recs:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO similar_tracks(track_path, similar_artist, similar_title, source, match_score) "
+                        "VALUES (?, ?, ?, 'listenbrainz', ?)",
+                        (path_str, sim_a, sim_t, score),
+                    )
+                if sim_recs:
+                    source_hits["listenbrainz_sim_tracks"] += 1
+
+            if lb and mbid_art and primary_artist:
+                lb_sim = get_artist_cache(conn, artist_key, "listenbrainz_similar")
+                if lb_sim is None:
+                    lb_sim = lb.similar_artists(mbid_art)
+                    set_artist_cache(conn, artist_key, "listenbrainz_similar", primary_artist, lb_sim)
+                if lb_sim:
+                    store_similar_artists(conn, primary_artist, "listenbrainz", lb_sim)
+                    source_hits["listenbrainz_sim_artists"] += 1
+
+            # --- 7. Cover Art Archive fallback ---
+            if "caa" in enabled and not cover_url:
+                for rel_id in (caa_rel_mbid, mbid_rel):
+                    if not rel_id:
+                        continue
+                    caa_candidate = f"{CAA_URL}/{rel_id}/front-500"
+                    cover_url = caa_candidate
+                    cover_source = "caa"
+                    hit_sources.append("caa")
+                    source_hits["caa"] += 1
+                    break
+
+            # --- 8. Optional Discogs ---
+            if discogs and (args.force_all_sources or len(weighted_tags) < 3 or not cover_url or not date):
+                dg_hit = discogs.lookup(artist_variants, clean_title)
+                if dg_hit:
+                    hit_sources.append("discogs")
+                    source_hits["discogs"] += 1
+                    if not date and dg_hit.get("date"):
+                        date = dg_hit["date"]
+                    if not cover_url and dg_hit.get("cover_url"):
+                        cover_url = dg_hit["cover_url"]
+                        cover_source = "discogs"
+                    for st in dg_hit.get("styles") or []:
+                        add_tag(path_str, weighted_tags, st, 25, "discogs_style", "Genres")
+                    for gn in dg_hit.get("genres") or []:
+                        add_tag(path_str, weighted_tags, gn, 12, "discogs_genre", "Genres")
+
+            # --- 9. iTunes fallback ---
+            if itunes and (args.force_all_sources or not cover_url or not date or len(weighted_tags) < 1):
+                it_hit = itunes.lookup(artist_variants, clean_title, duration)
+                if it_hit:
+                    hit_sources.append("itunes")
+                    source_hits["itunes"] += 1
+                    if not date and it_hit.get("date"):
+                        date = it_hit["date"]
+                    if not cover_url and it_hit.get("cover_url"):
+                        cover_url = it_hit["cover_url"]
+                        cover_source = "itunes"
+                    if it_hit.get("genre"):
+                        add_tag(path_str, weighted_tags, it_hit["genre"], 8, "itunes", "Genres")
+
+            # --- 10. Wikidata fallback ---
+            if wikidata and artist_variants and (args.force_all_sources or len(weighted_tags) < 2):
+                wd_genres = get_artist_cache(conn, artist_key, "wikidata")
+                if wd_genres is None:
+                    wd_genres = wikidata.lookup_artist_genres(
+                        artist_variants, wikidata_qid=wikidata_qid, mbid_artist=mbid_art
+                    )
+                    set_artist_cache(conn, artist_key, "wikidata", primary_artist, wd_genres)
+                if wd_genres:
+                    hit_sources.append("wikidata")
+                    source_hits["wikidata"] += 1
+                    for g in wd_genres:
+                        add_tag(path_str, weighted_tags, g, 12, "wikidata", "Genres")
 
             # Recompute best genre if missing (or overwriting).
             if (args.overwrite or not genre) and weighted_tags:
@@ -777,8 +2095,23 @@ def main() -> None:
                 if candidate:
                     genre = candidate
 
+            # Download cover bytes only when writing tags into audio files.
+            cover_bytes: bytes | None = None
+            if write_tags and not args.skip_covers and cover_url and (args.overwrite or not meta["has_cover"]):
+                cover_bytes, cover_mime = download_image(cover_url, cover_limiter)
+                if not cover_bytes and cover_source != "caa":
+                    # Fallback to CAA if primary URL failed.
+                    for rel_id in (caa_rel_mbid, mbid_rel):
+                        if rel_id:
+                            alt_url = f"{CAA_URL}/{rel_id}/front-500"
+                            cover_bytes, cover_mime = download_image(alt_url, cover_limiter)
+                            if cover_bytes:
+                                cover_url = alt_url
+                                cover_source = "caa"
+                                break
+
             did_write = False
-            if write_tags and path.suffix.lower() in (".opus", ".flac", ".mp3", ".m4a"):
+            if write_tags and m is not None and path.suffix.lower() in (".opus", ".flac", ".mp3", ".m4a"):
                 did_write = write_base_tags(
                     path,
                     m,
@@ -794,31 +2127,38 @@ def main() -> None:
                     cover_done = True
                     covers_embedded += 1
 
+            sources_done = sorted(set(hit_sources) | {"cascade_v2"})
             conn.execute(
                 """
                 UPDATE tracks SET
                   date = ?, genre = ?, mbid_recording = ?, mbid_release = ?, mbid_artist = ?,
-                  cover_url = ?, cover_mime = ?, cover_embedded = ?,
-                  lastfm_done = ?, mb_done = ?, tags_written = ?, updated_at = ?, error = NULL
+                  deezer_track_id = ?, deezer_artist_id = ?, vocadb_song_id = ?,
+                  cover_url = ?, cover_mime = ?, cover_source = ?, cover_embedded = ?,
+                  sources_done_json = ?, tags_written = ?, updated_at = ?, error = NULL
                 WHERE path = ?
                 """,
                 (
                     date, genre, mbid_rec, mbid_rel, mbid_art,
-                    cover_url, cover_mime, int(cover_done),
-                    int(lastfm_done), int(mb_done), int(did_write or (existing and existing["tags_written"])),
+                    dz_track_id, dz_artist_id, voca_song_id,
+                    cover_url, cover_mime, cover_source, int(cover_done),
+                    json.dumps(sources_done, ensure_ascii=False),
+                    int(bool(did_write or (existing and existing["tags_written"]))),
                     now_iso(), path_str,
                 ),
             )
             conn.commit()
             processed += 1
-            status_bits = []
-            if date:
-                status_bits.append(f"date={date}")
+            bits = []
             if genre:
-                status_bits.append(f"genre={genre}")
-            if cover_bytes:
-                status_bits.append("cover=OK")
-            print(f"[{processed}] {artist} — {title} ({', '.join(status_bits) or 'no new data'})")
+                bits.append(f"genre={genre}")
+            if date:
+                bits.append(f"date={date}")
+            if cover_url:
+                bits.append(f"cover={cover_source or 'ok'}")
+            if weighted_tags:
+                bits.append(f"tags={len(weighted_tags)}")
+            src_str = "+".join(dict.fromkeys(hit_sources)) or "miss"
+            print(f"[{processed:02d}] {artist} — {title_raw} | {src_str} | {', '.join(bits) or 'no new data'}", flush=True)
         except KeyboardInterrupt:
             conn.commit()
             print("\nОстановлено пользователем. Прогресс сохранён в SQLite.")
@@ -833,8 +2173,11 @@ def main() -> None:
             print(f"[ERR] {path.name}: {exc}", file=sys.stderr)
             processed += 1
 
-    conn.close()
     print(f"\nГотово. Обработано: {processed}, обновлено файлов: {written_count}, вшито обложек: {covers_embedded}.")
+    if source_hits:
+        print("Срабатывания источников:", ", ".join(f"{k}={v}" for k, v in source_hits.most_common()))
+    print_stats(conn)
+    conn.close()
 
 
 if __name__ == "__main__":
