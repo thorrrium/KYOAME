@@ -257,3 +257,9 @@ SHUF при включении и при запуске с сохранённы�
 По скриншоту владельца исправили вёрстку `src/ui/player/settings_page.rs`, `optics_settings.rs` и `layout.rs`: расширили левую колонку вкладок (`196 → 224 px`), укоротили подписи категорий и добавили обрезку текста по границам кнопок и карточек тем, чтобы ничего не вылезало за разделитель. Подняли ограничение ширины области настроек (`860 → 1400 px`), заменили сетку карточек тем на симметричные **5×2** (на широких окнах, иначе 2 или 1 колонка — без висящих строк `4+4+2`), разложили «Типографику и интерфейс» в 2 колонки на широких экранах, расширили горизонтальные ползунки (`slider_width = 220`), разрешили до 7 колонок фейдеров спектра в один ряд, убрали дублирующую кнопку `[X]` рядом с `Закрыть · Esc` и добавили автозакрытие Настроек при вводе текста в верхнюю строку поиска. `src/audio/` не изменялся.
 
 Прошли `cargo clippy --locked --all-targets -- -D warnings`, `cargo clippy --locked --all-targets --features portable -- -D warnings`, debug- и release-тесты (`68 passed, 1 ignored`). Пересобраны `target/desktop/KYOAME.exe` и `target/desktop/PSLSVT-SND.exe`.
+
+### `ff99f62` — 29 декабря 2026 — карточки настроек на всю ширину окна
+
+Сняли ограничение ширины `1400 px` в `src/ui/player/settings_page.rs` (`inner_w = content_w - 12`, `ui.set_width(ui.available_width())` в `settings_card`), чтобы карточки Настроек растягивались на всю доступную ширину экрана вровень с кнопкой `Закрыть · Esc`. В `src/ui/player/optics_settings.rs` добавили горизонтальные отступы `[16.0, 8.0]` в сетке фейдеров спектра. `src/audio/` не изменялся.
+
+Прошли `cargo clippy --locked --all-targets -- -D warnings`, `cargo clippy --locked --all-targets --features portable -- -D warnings` и `cargo test --locked -- --test-threads=1` (`68 passed, 1 ignored`). Пересобраны `target/desktop/KYOAME.exe` и `target/desktop/PSLSVT-SND.exe`.
