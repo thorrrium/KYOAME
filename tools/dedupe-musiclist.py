@@ -154,8 +154,9 @@ def choose_keep_and_moves(
             return (has_album, clean_name, pl_refs, 1 if it["recommended_keep"] else 0, it["size_kb"])
         if bucket == "youtube_variants":
             return (has_album, clean_name, pl_refs, it["size_kb"])
-        # review: prefer highest size/bitrate proxy & album tag & clean filename
-        return (has_album, it["size_kb"], clean_name, pl_refs)
+        # review: keep the shortest recording first (explicit owner preference)
+        dur_key = -it["duration"] if it["duration"] > 0 else -1e9
+        return (dur_key, has_album, it["size_kb"], clean_name, pl_refs)
 
     ranked = sorted(candidates, key=score_item, reverse=True)
     keep = ranked[0]

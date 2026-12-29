@@ -102,7 +102,7 @@ NOISE_TAGS = {
     "heard on pandora", "fip", "discover", "playlist", "listen later", "cover",
     "english", "japanese", "russian", "german", "french", "korean", "chinese",
     "female vocalists", "male vocalists", "vocalists", "official", "lyric video",
-    "music video", "single", "ep", "album", "ost", "soundtrack", "free", "bandcamp",
+    "music video", "single", "ep", "album", "ost", "free", "bandcamp",
     "indie", "unknown", "misc", "other", "audio", "remaster", "remastered",
     "live", "acoustic version", "original", "version", "remix", "instrumental",
     "nico nico douga", "niconico", "nnd", "youtube reprint", "bilibili", "mv",
@@ -1759,6 +1759,14 @@ def main() -> None:
         enabled = {s.strip().lower() for s in args.sources.split(",") if s.strip()}
 
     discogs_token = (args.discogs_token or "").strip()
+    if not discogs_token:
+        token_file = Path("target/music-export/.discogs-token")
+        if token_file.is_file():
+            for line in token_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                stripped = line.strip()
+                if stripped and not stripped.startswith("#"):
+                    discogs_token = stripped
+                    break
     if not discogs_token:
         enabled.discard("discogs")
 
