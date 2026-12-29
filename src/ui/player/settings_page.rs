@@ -10,7 +10,7 @@ use super::{
     Player,
     layout::{entered_path, horizontal_line},
     optics_settings::font_choice,
-    widgets::{Icon, border, button, icon_button, label, paint_chamfered_row, segmented, toggle_switch},
+    widgets::{border, button, label, paint_chamfered_row, segmented, toggle_switch},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -44,11 +44,11 @@ impl SettingsTab {
 
     pub(super) fn subtitle(self) -> &'static str {
         match self {
-            Self::Appearance => "20 тем · шрифт · масштаб",
-            Self::Effects => "10 фонов · шум · обложки",
-            Self::Audio => "вывод · громкость · CAVA",
+            Self::Appearance => "20 тем · шрифт · вид",
+            Self::Effects => "фоны · шум · обложки",
+            Self::Audio => "вывод · EQ · спектр",
             Self::Library => "папки · скан · M3U",
-            Self::System => "клавиши · модули · инфо",
+            Self::System => "клавиши · о плеере",
         }
     }
 }
@@ -80,6 +80,7 @@ pub(super) fn settings_card(
             ui.add_space(6.0);
             horizontal_line(ui, ui.cursor().top(), p);
             ui.add_space(8.0);
+            ui.spacing_mut().slider_width = 220.0;
             contents(ui);
         });
     ui.add_space(10.0);
@@ -110,18 +111,6 @@ impl Player {
                 {
                     self.layout.settings = false;
                 }
-                if icon_button(
-                    ui,
-                    p,
-                    Icon::Close,
-                    "Закрыть настройки",
-                    vec2(28.0, 28.0),
-                    false,
-                )
-                .clicked()
-                {
-                    self.layout.settings = false;
-                }
                 egui::Frame::NONE
                     .fill(p.bg.gamma_multiply(0.85))
                     .stroke(Stroke::new(1.0, p.line))
@@ -142,7 +131,7 @@ impl Player {
         let avail_w = ui.available_width();
         let avail_h = ui.available_height();
         if avail_w >= 680.0 {
-            let rail_w = (196.0 * theme::font_scale().clamp(1.0, 1.25)).round();
+            let rail_w = (224.0 * theme::font_scale().clamp(1.0, 1.25)).round();
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.allocate_ui_with_layout(
@@ -193,7 +182,7 @@ impl Player {
             .id_salt(("settings-scroll", tab))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let inner_w = content_w.clamp(120.0, 860.0);
+                let inner_w = content_w.clamp(120.0, 1400.0);
                 ui.set_max_width(inner_w);
                 ui.set_width(inner_w);
                 match tab {
@@ -233,7 +222,13 @@ impl Player {
             let light = self.state.palette % 2;
             let gap = 8.0;
             let avail = ui.available_width();
-            let cols = (avail / 172.0).floor().clamp(1.0, 5.0) as usize;
+            let cols = if avail >= 800.0 {
+                5
+            } else if avail >= 420.0 {
+                2
+            } else {
+                1
+            };
             let card_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(110.0);
             let card_h = (82.0 * theme::font_scale().clamp(1.0, 1.25)).round();
             let pair_count = PALETTES.len() / 2;
@@ -260,107 +255,129 @@ impl Player {
 
         let mut reset_ui = false;
         settings_card(ui, p, "ТИПОГРАФИКА И ИНТЕРФЕЙС", Some(&mut reset_ui), |ui| {
-            self.dirty |= font_choice(
-                ui,
-                "interface-font",
-                "Шрифт интерфейса",
-                &mut self.state.appearance.interface_font,
-            );
-            ui.add_space(4.0);
-            label(ui, p, "Размер шрифта", 12.0);
-            let prev_scale = self.state.appearance.font_scale;
-            self.dirty |= segmented(
-                ui,
-                p,
-                &[
-                    ("85%", 85),
-                    ("100%", 100),
-                    ("115%", 115),
-                    ("130%", 130),
-                    ("150%", 150),
-                ],
-                &mut self.state.appearance.font_scale,
-            );
-            self.dirty |= ui
-                .add(
-                    egui::Slider::new(&mut self.state.appearance.font_scale, 80..=150)
-                        .step_by(5.0)
-                        .suffix("%"),
-                )
-                .changed();
-            if self.state.appearance.font_scale != prev_scale {
-                ctx.request_repaint();
-            }
-            ui.add_space(6.0);
-            label(ui, p, "Масштаб интерфейса", 12.0);
-            ui.horizontal(|ui| {
-                for (text, scale) in [("1×", Some(1)), ("2×", Some(2)), ("АВТО", None)] {
-                    if button(ui, p, text, self.state.scale == scale).clicked() {
-                        self.state.scale = scale;
-                        self.dirty = true;
-                        ctx.request_repaint();
-                    }
-                }
-            });
-            ui.add_space(6.0);
-            label(ui, p, "Глубина и объём панелей", 12.0);
-            self.dirty |= segmented(
-                ui,
-                p,
-                &[
-                    ("Плоско", DepthLevel::Flat),
-                    ("Средне", DepthLevel::Medium),
-                    ("Скульптура", DepthLevel::Deep),
-                ],
-                &mut self.state.appearance.depth,
-            );
-            #[cfg(windows)]
-            {
-                ui.add_space(4.0);
-                self.dirty |= toggle_switch(
+            let left_col = |this: &mut Self, ui: &mut Ui| {
+                this.dirty |= font_choice(
+                    ui,
+                    "interface-font",
+                    "Шрифт интерфейса",
+                    &mut this.state.appearance.interface_font,
+                );
+                ui.add_space(6.0);
+                label(ui, p, "Размер шрифта", 12.0);
+                let prev_scale = this.state.appearance.font_scale;
+                this.dirty |= segmented(
                     ui,
                     p,
-                    "Виджет у панели задач",
-                    &mut self.state.appearance.taskbar_widget,
+                    &[
+                        ("85%", 85),
+                        ("100%", 100),
+                        ("115%", 115),
+                        ("130%", 130),
+                        ("150%", 150),
+                    ],
+                    &mut this.state.appearance.font_scale,
                 );
-            }
-            ui.add_space(6.0);
-            label(ui, p, "Фон-эквалайзер", 12.0);
-            let current = self.state.background_spectrum;
-            let modes = [
-                ("Только «Сейчас звучит»", BackgroundSpectrum::NowPlaying),
-                ("Везде", BackgroundSpectrum::Everywhere),
-                ("Выкл", BackgroundSpectrum::Off),
-            ];
-            let current_label = match current {
-                BackgroundSpectrum::NowPlaying => modes[0].0,
-                BackgroundSpectrum::Everywhere => modes[1].0,
-                BackgroundSpectrum::Off => modes[2].0,
-            };
-            egui::ComboBox::from_id_salt("background-spectrum")
-                .selected_text(current_label)
-                .show_ui(ui, |ui| {
-                    for (title, mode) in modes {
-                        ui.selectable_value(&mut self.state.background_spectrum, mode, title);
+                this.dirty |= ui
+                    .add(
+                        egui::Slider::new(&mut this.state.appearance.font_scale, 80..=150)
+                            .step_by(5.0)
+                            .suffix("%"),
+                    )
+                    .changed();
+                if this.state.appearance.font_scale != prev_scale {
+                    ctx.request_repaint();
+                }
+                ui.add_space(6.0);
+                label(ui, p, "Масштаб интерфейса", 12.0);
+                ui.horizontal(|ui| {
+                    for (text, scale) in [("1×", Some(1)), ("2×", Some(2)), ("АВТО", None)] {
+                        if button(ui, p, text, this.state.scale == scale).clicked() {
+                            this.state.scale = scale;
+                            this.dirty = true;
+                            ctx.request_repaint();
+                        }
                     }
                 });
-            self.dirty |= current != self.state.background_spectrum;
-            ui.add_space(6.0);
-            label(ui, p, "Фон в библиотеке", 12.0);
-            self.dirty |= segmented(
-                ui,
-                p,
-                &[
-                    ("Спокойный", LibraryRain::Quiet),
-                    ("Полный", LibraryRain::Full),
-                    ("Выкл", LibraryRain::Off),
-                ],
-                &mut self.state.library_rain,
-            );
-            ui.add_space(6.0);
-            if button(ui, p, "Сбросить размеры панелей", false).clicked() {
-                self.state.panels = Panels::default();
-                self.dirty = true;
+            };
+            let right_col = |this: &mut Self, ui: &mut Ui| {
+                label(ui, p, "Глубина и объём панелей", 12.0);
+                this.dirty |= segmented(
+                    ui,
+                    p,
+                    &[
+                        ("Плоско", DepthLevel::Flat),
+                        ("Средне", DepthLevel::Medium),
+                        ("Скульптура", DepthLevel::Deep),
+                    ],
+                    &mut this.state.appearance.depth,
+                );
+                #[cfg(windows)]
+                {
+                    ui.add_space(6.0);
+                    this.dirty |= toggle_switch(
+                        ui,
+                        p,
+                        "Виджет у панели задач",
+                        &mut this.state.appearance.taskbar_widget,
+                    );
+                }
+                ui.add_space(6.0);
+                label(ui, p, "Фон-эквалайзер", 12.0);
+                let current = this.state.background_spectrum;
+                let modes = [
+                    ("Только «Сейчас звучит»", BackgroundSpectrum::NowPlaying),
+                    ("Везде", BackgroundSpectrum::Everywhere),
+                    ("Выкл", BackgroundSpectrum::Off),
+                ];
+                let current_label = match current {
+                    BackgroundSpectrum::NowPlaying => modes[0].0,
+                    BackgroundSpectrum::Everywhere => modes[1].0,
+                    BackgroundSpectrum::Off => modes[2].0,
+                };
+                egui::ComboBox::from_id_salt("background-spectrum")
+                    .selected_text(current_label)
+                    .show_ui(ui, |ui| {
+                        for (title, mode) in modes {
+                            ui.selectable_value(&mut this.state.background_spectrum, mode, title);
+                        }
+                    });
+                this.dirty |= current != this.state.background_spectrum;
+                ui.add_space(6.0);
+                label(ui, p, "Фон в библиотеке", 12.0);
+                this.dirty |= segmented(
+                    ui,
+                    p,
+                    &[
+                        ("Спокойный", LibraryRain::Quiet),
+                        ("Полный", LibraryRain::Full),
+                        ("Выкл", LibraryRain::Off),
+                    ],
+                    &mut this.state.library_rain,
+                );
+                ui.add_space(6.0);
+                if button(ui, p, "Сбросить размеры панелей", false).clicked() {
+                    this.state.panels = Panels::default();
+                    this.dirty = true;
+                }
+            };
+            let avail_w = ui.available_width();
+            if avail_w >= 760.0 {
+                let col_w = ((avail_w - 28.0) / 2.0).floor().max(240.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 28.0;
+                    ui.vertical(|ui| {
+                        ui.set_width(col_w);
+                        left_col(self, ui);
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_width(col_w);
+                        right_col(self, ui);
+                    });
+                });
+            } else {
+                left_col(self, ui);
+                ui.add_space(8.0);
+                right_col(self, ui);
             }
         });
         if reset_ui {
@@ -680,14 +697,15 @@ fn settings_nav_item(ui: &mut Ui, p: Palette, tab: SettingsTab, active: bool) ->
             if active { p.hi } else { p.acc },
         );
     }
-    ui.painter().text(
+    let painter = ui.painter().with_clip_rect(rect.shrink2(vec2(6.0, 0.0)));
+    painter.text(
         rect.min + vec2(10.0, 6.0),
         Align2::LEFT_TOP,
         tab.title(),
         mono_font(12.0),
         if active { p.acc_ink } else { p.hi },
     );
-    ui.painter().text(
+    painter.text(
         rect.min + vec2(10.0, 26.0),
         Align2::LEFT_TOP,
         tab.subtitle(),
@@ -748,14 +766,15 @@ fn theme_card(
     );
 
     let text_x = badge.right() + 8.0;
-    painter.text(
+    let text_painter = painter.with_clip_rect(rect.shrink2(vec2(6.0, 0.0)));
+    text_painter.text(
         egui::pos2(text_x, rect.top() + bar_h + 7.0),
         Align2::LEFT_TOP,
         pal.family,
         mono_font(11.0),
         pal.hi,
     );
-    painter.text(
+    text_painter.text(
         egui::pos2(text_x, rect.top() + bar_h + 24.0),
         Align2::LEFT_TOP,
         pal.variant,

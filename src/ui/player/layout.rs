@@ -614,13 +614,17 @@ impl Player {
                 + if clock { 85.0 } else { 0.0 }
                 + if width >= 640.0 { 104.0 } else { 36.0 };
             let search_width = (ui.available_width() - reserved).clamp(80.0, 440.0);
-            ui.add_sized(
+            let search_response = ui.add_sized(
                 vec2(search_width, 27.0),
                 egui::TextEdit::singleline(&mut self.layout.search)
                     .id(egui::Id::unique(SEARCH))
                     .font(theme::mono_font(11.0))
                     .hint_text("ПОИСК ПО БИБЛИОТЕКЕ…"),
             );
+            if search_response.changed() {
+                self.layout.settings = false;
+                self.layout.now = false;
+            }
             if clock {
                 ui.label(
                     RichText::new(self.layout.clock.label())

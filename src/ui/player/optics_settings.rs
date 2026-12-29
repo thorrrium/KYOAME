@@ -246,7 +246,7 @@ impl Player {
                 )
                 .changed();
             let width = ui.available_width();
-            let columns = (width / 124.0).floor().clamp(1.0, 4.0) as usize;
+            let columns = (width / 124.0).floor().clamp(1.0, 7.0) as usize;
             egui::Grid::new("spectrum-faders").show(ui, |ui| {
                 let mut column = 0;
                 let mut next_column = |ui: &mut Ui| {
