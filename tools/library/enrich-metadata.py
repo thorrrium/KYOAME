@@ -26,7 +26,7 @@ Examples:
   python tools/enrich-metadata.py --init-db-only
 
   # Test on 25 diverse niche artists without touching audio files:
-  python tools/enrich-metadata.py --music-dir F:\\musiclist --db target\\music-export\\metadata-test.db --dry-run --sample-diverse --limit 25
+  python tools/library/enrich-metadata.py --music-dir F:\\musiclist --db local-data\\metadata-test.db --dry-run --sample-diverse --limit 25
 
   # Full SQLite-only enrichment (resumable with Ctrl+C):
   python tools/enrich-metadata.py --music-dir F:\\musiclist --no-write-tags
@@ -1390,7 +1390,7 @@ class DiscogsClient:
                     self.auth_failed = True
                     print(
                         "[WARN] Discogs отклонил токен (HTTP 401) — отключаю Discogs на этот запуск. "
-                        "Проверьте файл target/music-export/.discogs-token или DISCOGS_TOKEN.",
+                        "Проверьте файл local-data/secrets/.discogs-token или DISCOGS_TOKEN.",
                         file=sys.stderr,
                         flush=True,
                     )
@@ -2077,7 +2077,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--scan-cache",
         type=Path,
-        default=Path("target/music-export/local-scan-cache.json"),
+        default=Path("local-data/reports/local-scan-cache.json"),
         help="Кеш локального скана (резервный источник тегов, если нет mutagen)",
     )
     p.add_argument("--discogs-token", default=os.environ.get("DISCOGS_TOKEN", ""), help="Опциональный бесплатный токен Discogs (или DISCOGS_TOKEN)")
@@ -2096,7 +2096,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--recompute-genres", action="store_true", help="Офлайн пересчитать tracks.genre из track_tags с очисткой")
     p.add_argument("--embed-from-db", action="store_true", help="Вшить date, genre и обложки из готовой SQLite-базы в аудиофайлы")
     p.add_argument("--cover-max-dim", type=int, default=600, help="Максимальный размер стороны JPEG-обложки при вшивании (по умолчанию 600)")
-    p.add_argument("--cover-cache", type=Path, default=Path("target/music-export/cover-cache"), help="Папка кеша скачанных обложек")
+    p.add_argument("--cover-cache", type=Path, default=Path("local-data/archive/cover-cache"), help="Папка кеша скачанных обложек")
     return p.parse_args()
 
 
@@ -2185,7 +2185,9 @@ def main() -> None:
 
     discogs_token = (args.discogs_token or "").strip()
     if not discogs_token:
-        token_file = Path("target/music-export/.discogs-token")
+        token_file = Path("local-data/secrets/.discogs-token")
+        if not token_file.is_file():
+            token_file = Path("target/music-export/.discogs-token")
         if token_file.is_file():
             for line in token_file.read_text(encoding="utf-8", errors="replace").splitlines():
                 stripped = line.strip()

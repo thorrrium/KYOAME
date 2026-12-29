@@ -365,8 +365,8 @@ def setup_youtube(auth):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=Path('target/music-export/music-catalog.json'))
-    parser.add_argument('--youtube-auth', type=Path, default=Path('target/music-export/browser.json'))
+    parser.add_argument('--output', type=Path, default=Path('local-data/archive/music-catalog.json'))
+    parser.add_argument('--youtube-auth', type=Path, default=Path('local-data/secrets/browser.json'))
     parser.add_argument('--source', choices=['all', 'yandex', 'youtube'], default='all')
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--setup-youtube', action='store_true',

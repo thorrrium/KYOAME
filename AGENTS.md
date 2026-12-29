@@ -90,8 +90,15 @@ src/
     loudness.rs     фоновый анализ громкости
     playlist.rs     чтение и запись M3U
   persist.rs        serde_json, сохранение состояния (пути через dirs)
-assets/fonts/       DotGothic16, Silkscreen, IBM Plex Mono (OFL)
-reference/          music_03.html — главный референс; old/ — старые макеты
+assets/             kyoame.{svg,png,ico,rc}, reference-strings.txt
+assets/fonts/       Cozette, DotGothic16, Silkscreen, IBM Plex Mono (MIT/OFL)
+reference/          ARISETSU-G.html и music_03.html — референсы; old/ — старые макеты
+tools/
+  build-desktop.ps1 сборка и публикация KYOAME.exe / PSLSVT-SND.exe / KYOAME-Portable.exe
+  reference_data.py вспомогательный модуль для проверки шрифтов
+  library/          enrich-metadata.py (10 источников), dedupe-musiclist.py (карантин дублей)
+  legacy/           архивные скрипты стадии 1 и music_export*
+local-data/         локальные данные (в .gitignore): secrets/, playlists/, reports/, logs/, archive/
 ```
 
 Провайдеры удалённых библиотек входят в план стадии 10.

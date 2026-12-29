@@ -1,4 +1,7 @@
 /target/
+/local-data/
 /reports/local-*
 /PSLSVT-SND-Linux-*/
 /PSLSVT-SND-Linux-*.zip
+**/__pycache__/
+*.pyc

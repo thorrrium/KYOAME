@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Safe, reversible duplicate quarantine helper for F:\\musiclist.
 
-Reads target/music-export/local-duplicates.csv and classifies all 44 duplicate groups
+Reads local-data/reports/local-duplicates.csv and classifies all 44 duplicate groups
 into 5 clear buckets:
   - exact             (21 groups, 24 extra copies): same YouTube ID or identical-size/album dupes
   - cross             (9 groups, 9 extra copies):   .mp3 (Yandex) vs .opus (YouTube) pairs
@@ -11,8 +11,8 @@ into 5 clear buckets:
 
 By default runs in --dry-run mode and touches ZERO files.
 With --apply --buckets <list>, moves selected extra copies into
-target/music-export/duplicates-quarantine/ preserving relative paths, writes manifest.json
-for one-command rollback (--restore), and updates target/music-export/playlists/*.m3u8.
+local-data/archive/duplicates-quarantine/ preserving relative paths, writes manifest.json
+for one-command rollback (--restore), and updates local-data/playlists/*.m3u8.
 """
 
 from __future__ import annotations
@@ -255,11 +255,11 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="Безопасный обратимый карантин дублей из F:\\musiclist (по умолчанию --dry-run)."
     )
-    p.add_argument("--csv", type=Path, default=Path("target/music-export/local-duplicates.csv"))
-    p.add_argument("--scan-cache", type=Path, default=Path("target/music-export/local-scan-cache.json"))
+    p.add_argument("--csv", type=Path, default=Path("local-data/reports/local-duplicates.csv"))
+    p.add_argument("--scan-cache", type=Path, default=Path("local-data/reports/local-scan-cache.json"))
     p.add_argument("--music-dir", type=Path, default=Path(r"F:\musiclist"))
-    p.add_argument("--quarantine-dir", type=Path, default=Path("target/music-export/duplicates-quarantine"))
-    p.add_argument("--playlists-dir", type=Path, default=Path("target/music-export/playlists"))
+    p.add_argument("--quarantine-dir", type=Path, default=Path("local-data/archive/duplicates-quarantine"))
+    p.add_argument("--playlists-dir", type=Path, default=Path("local-data/playlists"))
     p.add_argument("--prefer", choices=("mp3", "opus"), default="mp3", help="Что оставлять в парах .mp3 ↔ .opus")
     p.add_argument(
         "--buckets",
