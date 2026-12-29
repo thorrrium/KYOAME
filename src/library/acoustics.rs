@@ -438,7 +438,6 @@ pub fn acoustic_similarity(a: &AcousticVector, b: &AcousticVector) -> f32 {
 
 pub fn mood_fit(v: &AcousticVector, mood: WaveMood) -> f32 {
     let energy = v[0];
-    let dynamics = v[1];
     let brightness = v[2];
     let rolloff = v[3];
     let flatness = v[4];
@@ -449,27 +448,36 @@ pub fn mood_fit(v: &AcousticVector, mood: WaveMood) -> f32 {
     match mood {
         WaveMood::Any => 1.0,
         WaveMood::Calm => {
-            let score = 0.30 * (1.0 - energy)
-                + 0.20 * (1.0 - tempo)
-                + 0.18 * (1.0 - pulse)
-                + 0.18 * (1.0 - brightness)
-                + 0.14 * (1.0 - flatness);
+            let mut score = 0.34 * (1.0 - energy)
+                + 0.22 * (1.0 - tempo)
+                + 0.20 * (1.0 - pulse)
+                + 0.14 * (1.0 - flatness)
+                + 0.10 * (1.0 - brightness);
+            if energy > 0.68 {
+                score *= (1.0 - (energy - 0.68) * 2.2).clamp(0.15, 1.0);
+            }
             score.clamp(0.0, 1.0)
         }
         WaveMood::Energetic => {
-            let score = 0.30 * energy
-                + 0.25 * tempo
+            let mut score = 0.32 * energy
+                + 0.24 * tempo
                 + 0.22 * pulse
-                + 0.13 * sub_bass
+                + 0.12 * sub_bass
                 + 0.10 * brightness;
+            if energy < 0.30 {
+                score *= (0.35 + energy * 2.0).clamp(0.20, 1.0);
+            }
             score.clamp(0.0, 1.0)
         }
         WaveMood::Nocturnal => {
-            let score = 0.28 * (1.0 - brightness)
-                + 0.24 * (1.0 - rolloff)
-                + 0.20 * sub_bass
-                + 0.16 * (1.0 - energy)
-                + 0.12 * dynamics;
+            let mut score = 0.30 * (1.0 - brightness)
+                + 0.26 * (1.0 - energy)
+                + 0.20 * (1.0 - rolloff)
+                + 0.14 * (1.0 - tempo)
+                + 0.10 * (1.0 - pulse);
+            if energy > 0.70 {
+                score *= (1.0 - (energy - 0.70) * 2.4).clamp(0.12, 1.0);
+            }
             score.clamp(0.0, 1.0)
         }
         WaveMood::Bright => {
@@ -480,6 +488,17 @@ pub fn mood_fit(v: &AcousticVector, mood: WaveMood) -> f32 {
                 + 0.12 * pulse;
             score.clamp(0.0, 1.0)
         }
+    }
+}
+
+pub fn lufs_mood_fit(lufs: f64, mood: WaveMood) -> f32 {
+    let e = ((lufs + 24.0) / 19.0).clamp(0.0, 1.0) as f32;
+    match mood {
+        WaveMood::Any => 1.0,
+        WaveMood::Calm => (1.0 - e * 0.90).clamp(0.05, 1.0),
+        WaveMood::Nocturnal => (1.0 - e * 0.85).clamp(0.08, 1.0),
+        WaveMood::Energetic => (0.20 + e * 0.80).clamp(0.05, 1.0),
+        WaveMood::Bright => (0.35 + e * 0.55).clamp(0.05, 1.0),
     }
 }
 

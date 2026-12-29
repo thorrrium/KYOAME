@@ -176,95 +176,237 @@ fn collect_tags(track: &Track, enrichment: &EnrichmentGraph) -> Vec<(String, f32
     map.into_iter().collect()
 }
 
-fn mood_tag_score(tags: &[(String, f32)], mood: WaveMood) -> Option<f32> {
+fn tag_matches_kw(tag: &str, kw: &str) -> bool {
+    let norm_tag = enrichment::norm_key(tag);
+    let norm_kw = enrichment::norm_key(kw);
+    if norm_tag.is_empty() || norm_kw.is_empty() {
+        return false;
+    }
+    let padded_tag = format!(" {norm_tag} ");
+    let padded_kw = format!(" {norm_kw} ");
+    padded_tag.contains(&padded_kw)
+}
+
+fn mood_tag_score(tags: &[(String, f32)], mood: WaveMood) -> Option<(f32, bool)> {
     if mood == WaveMood::Any || tags.is_empty() {
         return None;
     }
-    let positive: &[&str] = match mood {
-        WaveMood::Any => &[],
-        WaveMood::Calm => &[
-            "ambient",
-            "chill",
-            "chillout",
-            "downtempo",
-            "acoustic",
-            "piano",
-            "ballad",
-            "lofi",
-            "lo-fi",
-            "folk",
-            "classical",
-            "calm",
-            "soft",
-            "dream pop",
-            "shoegaze",
-        ],
-        WaveMood::Energetic => &[
-            "rock",
-            "metal",
-            "punk",
-            "edm",
-            "electronic",
-            "dance",
-            "techno",
-            "trance",
-            "drum and bass",
-            "dnb",
-            "breakcore",
-            "hardcore",
-            "phonk",
-            "hyperpop",
-            "j-rock",
-            "pop",
-            "hip-hop",
-            "rap",
-        ],
-        WaveMood::Nocturnal => &[
-            "dark",
-            "night",
-            "ambient",
-            "witch house",
-            "post-punk",
-            "synthwave",
-            "darkwave",
-            "trip-hop",
-            "downtempo",
-            "dub",
-            "jazz",
-            "noir",
-            "shoegaze",
-            "industrial",
-            "atmospheric",
-            "melancholic",
-        ],
-        WaveMood::Bright => &[
-            "pop",
-            "indie pop",
-            "city pop",
-            "funk",
-            "disco",
-            "j-pop",
-            "k-pop",
-            "vocaloid",
-            "happy",
-            "upbeat",
-            "summer",
-            "synthpop",
-            "acoustic",
-            "soul",
-            "house",
-            "future bass",
-        ],
+    let (positive, negative): (&[&str], &[&str]) = match mood {
+        WaveMood::Any => (&[], &[]),
+        WaveMood::Calm => (
+            &[
+                "ambient",
+                "chill",
+                "chillout",
+                "downtempo",
+                "acoustic",
+                "piano",
+                "ballad",
+                "lofi",
+                "lo-fi",
+                "folk",
+                "classical",
+                "calm",
+                "soft",
+                "dream pop",
+                "shoegaze",
+                "slowcore",
+                "sleep",
+                "meditation",
+                "new age",
+                "instrumental",
+            ],
+            &[
+                "dubstep",
+                "brostep",
+                "riddim",
+                "edm",
+                "electro house",
+                "big room",
+                "metal",
+                "heavy metal",
+                "death metal",
+                "thrash metal",
+                "metalcore",
+                "punk",
+                "hardcore",
+                "hardstyle",
+                "breakcore",
+                "drum and bass",
+                "dnb",
+                "neurofunk",
+                "phonk",
+                "drift phonk",
+                "hyperpop",
+                "nightcore",
+                "rave",
+                "techno",
+                "eurobeat",
+                "industrial",
+                "trap",
+            ],
+        ),
+        WaveMood::Energetic => (
+            &[
+                "rock",
+                "metal",
+                "punk",
+                "edm",
+                "dubstep",
+                "brostep",
+                "electronic",
+                "dance",
+                "techno",
+                "trance",
+                "drum and bass",
+                "dnb",
+                "breakcore",
+                "hardcore",
+                "hardstyle",
+                "phonk",
+                "hyperpop",
+                "j-rock",
+                "eurobeat",
+                "hip-hop",
+                "rap",
+                "rave",
+                "electro house",
+                "industrial",
+            ],
+            &[
+                "ambient",
+                "dark ambient",
+                "sleep",
+                "meditation",
+                "lullaby",
+                "drone",
+                "downtempo",
+                "chillout",
+                "slowcore",
+                "calm",
+                "ballad",
+            ],
+        ),
+        WaveMood::Nocturnal => (
+            &[
+                "dark ambient",
+                "ambient",
+                "night",
+                "nocturnal",
+                "witch house",
+                "post-punk",
+                "synthwave",
+                "darkwave",
+                "coldwave",
+                "trip-hop",
+                "downtempo",
+                "dub techno",
+                "ambient dub",
+                "dark jazz",
+                "noir",
+                "shoegaze",
+                "dream pop",
+                "atmospheric",
+                "melancholic",
+                "chillout",
+                "lo-fi",
+                "lofi",
+                "minimal",
+                "slowcore",
+                "ethereal",
+            ],
+            &[
+                "dubstep",
+                "brostep",
+                "riddim",
+                "edm",
+                "electro house",
+                "big room",
+                "hardstyle",
+                "hardcore",
+                "happy hardcore",
+                "gabber",
+                "speedcore",
+                "breakcore",
+                "drum and bass",
+                "dnb",
+                "neurofunk",
+                "metal",
+                "heavy metal",
+                "death metal",
+                "thrash metal",
+                "metalcore",
+                "punk",
+                "pop punk",
+                "eurobeat",
+                "phonk",
+                "drift phonk",
+                "hyperpop",
+                "nightcore",
+                "rave",
+                "party",
+                "bubblegum pop",
+                "k-pop",
+                "happy",
+                "upbeat",
+            ],
+        ),
+        WaveMood::Bright => (
+            &[
+                "pop",
+                "indie pop",
+                "city pop",
+                "funk",
+                "disco",
+                "j-pop",
+                "k-pop",
+                "vocaloid",
+                "happy",
+                "upbeat",
+                "summer",
+                "synthpop",
+                "soul",
+                "house",
+                "future bass",
+                "nu-disco",
+                "electropop",
+                "shibuya-kei",
+            ],
+            &[
+                "dark ambient",
+                "black metal",
+                "death metal",
+                "doom metal",
+                "witch house",
+                "darkwave",
+                "industrial",
+                "noise",
+                "depressive",
+                "funeral doom",
+                "brostep",
+                "dubstep",
+            ],
+        ),
     };
-    let mut best = 0.0f32;
-    let mut found = false;
+    let mut best_pos = 0.0f32;
+    let mut has_pos = false;
+    let mut has_anti = false;
     for (tag, weight) in tags {
-        if positive.iter().any(|kw| tag.contains(kw)) {
-            found = true;
-            best = best.max(0.65 + 0.35 * weight);
+        if negative.iter().any(|kw| tag_matches_kw(tag, kw)) {
+            has_anti = true;
+        }
+        if positive.iter().any(|kw| tag_matches_kw(tag, kw)) {
+            has_pos = true;
+            best_pos = best_pos.max(*weight);
         }
     }
-    found.then_some(best)
+    if has_anti {
+        Some((0.06, true))
+    } else if has_pos {
+        Some(((0.72 + 0.28 * best_pos).clamp(0.0, 1.0), false))
+    } else {
+        None
+    }
 }
 
 struct TasteProfile {
@@ -658,7 +800,8 @@ pub(super) fn generate_batch(
         weighted_sum += beh_score * 0.24;
         weight_total += 0.24;
 
-        // B. Acoustic similarity + mood fit
+        // B. Acoustic similarity (and mood combined with tags/LUFS below)
+        let mut acoustic_mood: Option<f32> = None;
         if let Some(v) = track.acoustics {
             if let Some(centroid) = &profile.centroid {
                 let mut sim = acoustics::acoustic_similarity(&v, centroid);
@@ -689,18 +832,17 @@ pub(super) fn generate_batch(
                 weight_total += 0.36;
             }
             if session.config.mood != WaveMood::Any {
-                let m = acoustics::mood_fit(&v, session.config.mood);
-                weighted_sum += m * 0.36;
-                weight_total += 0.36;
-                if m > 0.62 && m * 0.36 > best_contrib {
-                    best_contrib = m * 0.36;
-                    best_reason = "по настроению";
-                }
+                acoustic_mood = Some(acoustics::mood_fit(&v, session.config.mood));
             }
+        } else if session.config.mood != WaveMood::Any
+            && let Some(lufs) = track.lufs
+        {
+            acoustic_mood = Some(acoustics::lufs_mood_fit(lufs, session.config.mood));
         }
 
         // C. Genre & optional enrichment tags
         let tags = collect_tags(track, enrichment);
+        let mut tag_mood: Option<(f32, bool)> = None;
         if !tags.is_empty() {
             if !profile.tag_weights.is_empty() {
                 let mut acc = 0.0f32;
@@ -721,14 +863,24 @@ pub(super) fn generate_batch(
                     }
                 }
             }
-            if let Some(ms) = mood_tag_score(&tags, session.config.mood) {
-                let w = if track.acoustics.is_some() { 0.14 } else { 0.30 };
-                weighted_sum += ms * w;
-                weight_total += w;
-                if ms * w > best_contrib {
-                    best_contrib = ms * w;
-                    best_reason = "по настроению";
-                }
+            tag_mood = mood_tag_score(&tags, session.config.mood);
+        }
+
+        // Unified strong mood scoring (prevents unanalyzed or anti-mood tracks sneaking in)
+        if session.config.mood != WaveMood::Any {
+            let mood_score = match (acoustic_mood, tag_mood) {
+                (Some(ac), Some((ts, true))) => (ac * 0.25 + ts * 0.75).min(0.12),
+                (None, Some((ts, true))) => ts.min(0.12),
+                (Some(ac), Some((ts, false))) => (0.65 * ac + 0.35 * ts).clamp(0.0, 1.0),
+                (Some(ac), None) => ac,
+                (None, Some((ts, false))) => ts,
+                (None, None) => 0.34,
+            };
+            weighted_sum += mood_score * 0.58;
+            weight_total += 0.58;
+            if mood_score >= 0.65 && mood_score * 0.58 > best_contrib {
+                best_contrib = mood_score * 0.58;
+                best_reason = "по настроению";
             }
         }
 
@@ -784,7 +936,7 @@ pub(super) fn generate_batch(
     let mut recent_artists: Vec<Option<String>> = Vec::new();
     let mut last_album: Option<String> = None;
 
-    let base_temp = if session.consecutive_skips >= 2 {
+    let mut base_temp = if session.consecutive_skips >= 2 {
         0.38
     } else {
         match session.config.freshness {
@@ -793,6 +945,9 @@ pub(super) fn generate_batch(
             WaveFreshness::Unexplored => 0.32,
         }
     };
+    if session.config.mood != WaveMood::Any {
+        base_temp *= 0.70;
+    }
 
     for slot in 0..target {
         let inject_discovery = slot > 0 && slot % 5 == 4 && session.config.freshness != WaveFreshness::Familiar;
@@ -828,7 +983,11 @@ pub(super) fn generate_batch(
             break;
         }
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let top_k = scored.len().min(12);
+        let top_k = scored.len().min(if session.config.mood != WaveMood::Any {
+            8
+        } else {
+            12
+        });
         let max_s = scored[0].1;
         let mut probs: Vec<f32> = Vec::with_capacity(top_k);
         let mut sum_p = 0.0f32;
@@ -1046,6 +1205,60 @@ mod tests {
         assert_eq!(batch[0].reason, "похожий артист");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nocturnal_rejects_loud_dubstep_banger_even_without_acoustics() {
+        assert!(!tag_matches_kw("dubstep", "dub"));
+        assert!(tag_matches_kw("ambient dub", "dub"));
+        assert!(!tag_matches_kw("hyperpop", "pop"));
+        assert!(tag_matches_kw("post-rock", "post rock"));
+
+        for with_acoustics in [false, true] {
+            let mut banger = make_track(
+                "bangarang.mp3",
+                "Skrillex",
+                "Bangarang",
+                Some("dubstep"),
+                with_acoustics.then(energetic_vec),
+            );
+            banger.lufs = Some(-5.2);
+
+            let mut nocturnal = make_track(
+                "night_walk.flac",
+                "Night Artist",
+                "Midnight",
+                Some("darkwave"),
+                with_acoustics.then(calm_vec),
+            );
+            nocturnal.lufs = Some(-16.0);
+
+            let snap = Snapshot::new(
+                vec![banger, nocturnal],
+                Vec::new(),
+                Default::default(),
+                Default::default(),
+            );
+            let mut banger_first = 0;
+            for seed in 1..=20u64 {
+                let mut session = WaveSession::default();
+                session.reset_for_start(
+                    WavePrefs {
+                        mood: WaveMood::Nocturnal,
+                        ..Default::default()
+                    },
+                    WaveAnchor::None,
+                );
+                let batch = generate_batch(&mut session, &snap, &EnrichmentGraph::default(), 23, 1, seed);
+                if batch[0].path == Path::new("bangarang.mp3") {
+                    banger_first += 1;
+                }
+            }
+            assert_eq!(
+                banger_first, 0,
+                "dubstep banger picked first in Nocturnal (with_acoustics={with_acoustics})"
+            );
+        }
     }
 
     #[ignore]
