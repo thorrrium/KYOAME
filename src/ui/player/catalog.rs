@@ -581,6 +581,11 @@ impl Player {
             if matches!(page, Page::All) && button(ui, p, "+ МУЗЫКА", false).clicked() {
                 self.pick_folder();
             }
+            if let Page::Artist(name) = &page
+                && button(ui, p, "ВОЛНА ПО АРТИСТУ", false).clicked()
+            {
+                self.start_wave(crate::ui::player::wave::WaveAnchor::Artist(name.clone()));
+            }
         });
         ui.add_space(10.0);
         match page {
@@ -1046,6 +1051,10 @@ impl Player {
             self.play_catalog_row(index);
             ui.close();
         }
+        if ui.button("Запустить волну по треку").clicked() {
+            self.start_wave(crate::ui::player::wave::WaveAnchor::Track(path.to_path_buf()));
+            ui.close();
+        }
         if ui.button("Играть следующим").clicked() {
             self.edit_queue(Edit::Next(paths.clone()));
             ui.close();
@@ -1098,7 +1107,12 @@ impl Player {
 
     pub(super) fn queue(&mut self, ui: &mut Ui, p: Palette) {
         let count = self.state.queue.len();
-        label(ui, p, format!("ОЧЕРЕДЬ · {count}"), 11.0);
+        let header = if self.wave_session.active {
+            format!("ОЧЕРЕДЬ · ВОЛНА · {count}")
+        } else {
+            format!("ОЧЕРЕДЬ · {count}")
+        };
+        label(ui, p, header, 11.0);
         if count == 0 {
             label(ui, p, "пусто — добавь файлы", 11.0);
         }

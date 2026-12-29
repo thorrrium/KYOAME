@@ -68,7 +68,6 @@ pub(super) struct Layout {
     search: String,
     pub(super) catalog: catalog::CatalogUi,
     pub(super) home_cache: super::home_page::HomeCache,
-    pub(super) wave_seed: super::home_page::WaveSeed,
     mute_restore: Option<f32>,
     volume_osd_until: Option<Instant>,
     pub(super) folder_input: String,
@@ -512,6 +511,7 @@ impl Player {
                 }
                 Key::M => self.mute(),
                 Key::L => self.favorite(),
+                Key::X => self.dislike_current(),
                 _ => {
                     if let Some(pair) = [
                         Key::Num1,
@@ -790,6 +790,19 @@ impl Player {
                 } else {
                     format!("СКАНИРУЮ · {done} / {total}")
                 },
+                10.0,
+            );
+        }
+        if self.catalog.acoustic_total > 0
+            && self.catalog.acoustic_done < self.catalog.acoustic_total
+        {
+            label(
+                ui,
+                p,
+                format!(
+                    "АНАЛИЗ · {} / {}",
+                    self.catalog.acoustic_done, self.catalog.acoustic_total
+                ),
                 10.0,
             );
         }

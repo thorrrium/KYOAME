@@ -16,14 +16,21 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
     Command, Event, Result,
-    db::{self, ExecuteCached},
-    loudness, playlist, tags,
+    acoustics::{self, AcousticVector},
+    db::{self, AnalysisJob, AnalysisKind, ExecuteCached},
+    enrichment, loudness, playlist, tags,
 };
+
+enum AnalysisOutcome {
+    LoudnessAndAcoustics(Result<(Option<f64>, f64, Option<AcousticVector>)>),
+    AcousticsOnly(Result<Option<AcousticVector>>),
+}
 
 struct Analysis {
     path: PathBuf,
     stamp: String,
-    result: Result<(Option<f64>, f64)>,
+    outcome: AnalysisOutcome,
+    genre: Option<String>,
 }
 
 fn publish(events: &Sender<Event>, event: Event) {
@@ -155,7 +162,7 @@ fn update_manual(
 fn complete_scan(db: &Connection, events: &Sender<Event>, result: Result<()>) -> Result<()> {
     publish(events, Event::ScanFinished);
     result?;
-    publish(events, Event::Index(db::read_snapshot(db)?));
+    publish(events, Event::Index(Box::new(db::read_snapshot(db)?)));
     Ok(())
 }
 
@@ -181,7 +188,7 @@ fn command(
         }
         Command::RemoveFolder(root) => {
             db.execute("DELETE FROM folders WHERE path = ?1", [db::key(&root)?])?;
-            publish(events, Event::Index(db::read_snapshot(db)?));
+            publish(events, Event::Index(Box::new(db::read_snapshot(db)?)));
         }
         Command::ImportFiles(paths) => {
             let result = update_manual(db, paths, false, false, events, cancelled);
@@ -200,6 +207,19 @@ fn command(
             };
             db.execute_cached(sql, [db::key(&path)?])?;
             publish(events, Event::FavoriteChanged(path, favorite));
+        }
+        Command::SetDislike(path, disliked) => {
+            db::set_dislike(db, &path, disliked)?;
+            publish(events, Event::DislikeChanged(path, disliked));
+        }
+        Command::ClearDislikes => {
+            db::clear_dislikes(db)?;
+            publish(events, Event::DislikesCleared);
+        }
+        Command::RecordPlayEvent(record) => {
+            let path = record.path.clone();
+            let behavior = db::record_play_event(db, &record)?;
+            publish(events, Event::BehaviorUpdated(path, behavior));
         }
         Command::Played(path) => {
             db.execute_cached(
@@ -272,21 +292,72 @@ fn command(
 }
 
 fn store_analysis(db: &Connection, analysis: Analysis, events: &Sender<Event>) -> Result<()> {
-    let (lufs, peak, error) = match analysis.result {
-        Ok((lufs, peak)) => (lufs, Some(peak), None),
-        Err(error) => (None, None, Some(error.to_string())),
-    };
-    if db.execute_cached(
-        "
-        UPDATE tracks SET analyzed = 1, lufs = ?3, peak = ?4, analysis_error = ?5
-        WHERE path = ?1 AND stamp = ?2 AND NOT missing
-    ",
-        params![db::key(&analysis.path)?, analysis.stamp, lufs, peak, error],
-    )? != 0
-    {
-        publish(events, Event::Measured(analysis.path, lufs, peak, error));
+    match analysis.outcome {
+        AnalysisOutcome::LoudnessAndAcoustics(result) => {
+            let (lufs, peak, acoustics_vec, error) = match result {
+                Ok((lufs, peak, vec)) => (lufs, Some(peak), vec, None),
+                Err(error) => (None, None, None, Some(error.to_string())),
+            };
+            if db.execute_cached(
+                "
+                UPDATE tracks SET analyzed = 1, lufs = ?3, peak = ?4, analysis_error = ?5
+                WHERE path = ?1 AND stamp = ?2 AND NOT missing
+            ",
+                params![db::key(&analysis.path)?, analysis.stamp, lufs, peak, error],
+            )? != 0
+            {
+                let _ = db::save_acoustics(
+                    db,
+                    &analysis.path,
+                    &analysis.stamp,
+                    acoustics_vec.as_ref(),
+                    analysis.genre.as_deref(),
+                )?;
+                publish(
+                    events,
+                    Event::Measured(analysis.path.clone(), lufs, peak, error),
+                );
+                if acoustics_vec.is_some() || analysis.genre.is_some() {
+                    publish(
+                        events,
+                        Event::AcousticMeasured(analysis.path, acoustics_vec, analysis.genre),
+                    );
+                }
+            }
+        }
+        AnalysisOutcome::AcousticsOnly(result) => {
+            let acoustics_vec = result.ok().flatten();
+            if db::save_acoustics(
+                db,
+                &analysis.path,
+                &analysis.stamp,
+                acoustics_vec.as_ref(),
+                analysis.genre.as_deref(),
+            )? {
+                publish(
+                    events,
+                    Event::AcousticMeasured(analysis.path, acoustics_vec, analysis.genre),
+                );
+            }
+        }
     }
     Ok(())
+}
+
+fn load_enrichment_for_db(db: &Connection, events: &Sender<Event>) -> Result<Vec<PathBuf>> {
+    let folders = db::folders(db)?;
+    let mut library_artists = HashSet::new();
+    let mut stmt = db.prepare("SELECT DISTINCT artist FROM tracks WHERE artist IS NOT NULL AND NOT missing")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    for artist in rows.flatten() {
+        let key = enrichment::norm_key(&artist);
+        if !key.is_empty() {
+            library_artists.insert(key);
+        }
+    }
+    let graph = enrichment::load_from_folders(&folders, &library_artists);
+    publish(events, Event::Enrichment(Arc::new(graph)));
+    Ok(folders)
 }
 
 pub(super) fn run(
@@ -297,7 +368,7 @@ pub(super) fn run(
     cancelled: Arc<AtomicBool>,
 ) -> Result<()> {
     let mut db = db::open(database)?;
-    publish(events, Event::Index(db::read_snapshot(&db)?));
+    publish(events, Event::Index(Box::new(db::read_snapshot(&db)?)));
 
     let (watch_tx, watch_rx) = mpsc::sync_channel(1);
     let mut watcher =
@@ -337,21 +408,37 @@ pub(super) fn run(
             }
         };
 
-    let (job_tx, job_rx) = mpsc::channel::<(PathBuf, String)>();
+    let (job_tx, job_rx) = mpsc::channel::<AnalysisJob>();
     let (result_tx, result_rx) = mpsc::channel();
     let analysis_cancelled = cancelled.clone();
     thread::Builder::new()
         .name("library-loudness".into())
         .spawn(move || {
-            while let Ok((path, stamp)) = job_rx.recv() {
-                let result =
-                    loudness::measure(&path, || analysis_cancelled.load(Ordering::Acquire));
+            while let Ok(job) = job_rx.recv() {
+                let genre = if job.need_genre {
+                    tags::read_genre(&job.path)
+                } else {
+                    None
+                };
+                let outcome = match job.kind {
+                    AnalysisKind::LoudnessAndAcoustics => AnalysisOutcome::LoudnessAndAcoustics(
+                        loudness::measure_with_acoustics(&job.path, || {
+                            analysis_cancelled.load(Ordering::Acquire)
+                        }),
+                    ),
+                    AnalysisKind::AcousticsOnly => AnalysisOutcome::AcousticsOnly(
+                        acoustics::extract_file(&job.path, || {
+                            analysis_cancelled.load(Ordering::Acquire)
+                        }),
+                    ),
+                };
                 if analysis_cancelled.load(Ordering::Acquire)
                     || result_tx
                         .send(Analysis {
-                            path,
-                            stamp,
-                            result,
+                            path: job.path,
+                            stamp: job.stamp,
+                            outcome,
+                            genre,
                         })
                         .is_err()
                 {
@@ -368,9 +455,11 @@ pub(super) fn run(
     let mut analysing = false;
     let mut work_available = true;
     let mut preferred = None;
+    let mut enrichment_folders: Option<Vec<PathBuf>> = None;
     let result = update_manual(&mut db, queue, false, true, events, &cancelled);
     if !cancelled.load(Ordering::Acquire) {
         complete_scan(&db, events, result)?;
+        enrichment_folders = load_enrichment_for_db(&db, events).ok();
     }
     loop {
         match commands.recv_timeout(Duration::from_millis(75)) {
@@ -434,6 +523,11 @@ pub(super) fn run(
             startup_scan = false;
             if let Err(error) = complete_scan(&db, events, result) {
                 publish(events, Event::Error(error.to_string()));
+            }
+            if let Ok(current_folders) = db::folders(&db)
+                && enrichment_folders.as_ref() != Some(&current_folders)
+            {
+                enrichment_folders = load_enrichment_for_db(&db, events).ok();
             }
             work_available = true;
         }

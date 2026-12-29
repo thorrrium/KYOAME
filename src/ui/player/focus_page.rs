@@ -298,6 +298,16 @@ impl Player {
                         {
                             self.favorite();
                         }
+                        if ui
+                            .add_enabled_ui(current_path.is_some(), |ui| {
+                                button(ui, focus_p, "НЕ НРАВИТСЯ", false)
+                                    .on_hover_text("Меньше такого · X")
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            self.dislike_current();
+                        }
                     });
                 });
             });
@@ -422,14 +432,21 @@ impl Player {
                                         0.0,
                                         focus_p.acc,
                                     );
+                                    let eyebrow = if self_.wave_session.active {
+                                        let reason = path_for_meta
+                                            .as_deref()
+                                            .map(|p| self_.wave_session.reason_for(p))
+                                            .unwrap_or("микс коллекции");
+                                        format!("ВОЛНА · {reason} · 響雨")
+                                    } else if self_.playing {
+                                        "СЕЙЧАС ЗВУЧИТ · 響雨".into()
+                                    } else {
+                                        "ПАУЗА · 響雨".into()
+                                    };
                                     ui.label(
-                                        RichText::new(if self_.playing {
-                                            "СЕЙЧАС ЗВУЧИТ · 響雨"
-                                        } else {
-                                            "ПАУЗА · 響雨"
-                                        })
-                                        .font(label_font(11.0))
-                                        .color(focus_p.acc),
+                                        RichText::new(eyebrow)
+                                            .font(label_font(11.0))
+                                            .color(focus_p.acc),
                                     );
                                 });
                                 ui.add_space(8.0);

@@ -159,6 +159,7 @@ impl Player {
             self.ended = false;
         }
         if self.state.queue.is_empty() {
+            self.wave_session.deactivate();
             self.playing = false;
             self.track_error = false;
             self.recent_track = None;

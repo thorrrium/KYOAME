@@ -453,6 +453,7 @@ impl Player {
 
     fn settings_library_tab(&mut self, ui: &mut Ui, p: Palette) {
         let mut reset_inputs = false;
+        let mut clear_dislikes = false;
         settings_card(ui, p, "ПАПКИ И СКАНИРОВАНИЕ", Some(&mut reset_inputs), |ui| {
             let mut remove = None;
             for path in &self.catalog.folders {
@@ -517,6 +518,30 @@ impl Player {
                 ),
                 11.0,
             );
+            label(
+                ui,
+                p,
+                format!(
+                    "Акустический анализ: {} / {}",
+                    self.catalog.acoustic_done, self.catalog.acoustic_total
+                ),
+                11.0,
+            );
+            let graph_status = if !self.enrichment.is_empty() {
+                format!(
+                    "Внешний граф (metadata.db): подключён · {} связей артистов · {} размеченных треков",
+                    self.enrichment.similar_artist_links, self.enrichment.tagged_tracks
+                )
+            } else {
+                "Внешний граф (metadata.db): не найден · волна работает автономно".into()
+            };
+            label(ui, p, graph_status, 11.0);
+            if !self.catalog.dislikes.is_empty() {
+                let dislike_count = self.catalog.dislikes.len();
+                if button(ui, p, &format!("Сбросить дизлайки ({dislike_count})"), false).clicked() {
+                    clear_dislikes = true;
+                }
+            }
             if problems > 0 {
                 egui::CollapsingHeader::new("ФАЙЛЫ С ПРОБЛЕМАМИ").show(ui, |ui| {
                     for track in issues.take(100) {
@@ -540,6 +565,9 @@ impl Player {
         if reset_inputs {
             self.layout.folder_input.clear();
             self.layout.playlist_input.clear();
+        }
+        if clear_dislikes {
+            self.library_command(LibraryCommand::ClearDislikes);
         }
 
         settings_card(ui, p, "ПЛЕЙЛИСТЫ M3U / M3U8", None, |ui| {
@@ -607,8 +635,8 @@ impl Player {
                 ("Этап 1 · Чистка репозитория и папок", "готово"),
                 ("Этап 2 · Полноценные настройки и темы", "готово"),
                 ("Этап 3 · Базовая страница «Главная»", "готово"),
-                ("Этап 4 · Локальная «Моя волна»", "далее"),
-                ("Этап 5 · Встроенные теги и дубли", "в плане"),
+                ("Этап 4 · Локальная «Моя волна»", "готово"),
+                ("Этап 5 · Встроенные теги и дубли", "далее"),
                 ("Этап 6 · «Эфир» (интернет-радио)", "в плане"),
                 ("Этап 7 · Navidrome / Jellyfin", "в плане"),
             ] {
@@ -636,6 +664,7 @@ impl Player {
                         ("Up / Down", "Громкость +5% / −5%"),
                         ("M", "Выключить / вернуть звук"),
                         ("L", "В избранное"),
+                        ("X", "Не нравится / пропустить в волне"),
                         ("N", "Открыть / закрыть «Сейчас звучит»"),
                         ("F11", "Режим фокуса"),
                         ("Ctrl + F или /", "Поиск по библиотеке"),

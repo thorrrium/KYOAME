@@ -12,31 +12,32 @@ use super::{
         depth_shadow, horizontal_line,
     },
     time_label, viz,
+    wave::{self, WaveAnchor},
     widgets::{self, Icon, button, cover, icon_button, label, trim},
 };
-use crate::ui::theme::{self, Palette, label_font, mono_font, pixel_font};
+use crate::{
+    persist::{WaveFreshness, WaveMood, WaveSeed},
+    ui::theme::{self, Palette, label_font, mono_font, pixel_font},
+};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum WaveSeed {
-    #[default]
-    All,
-    Favorites,
-    Added,
-    Discovery,
-}
-
-impl WaveSeed {
-    const ALL: [Self; 4] = [Self::All, Self::Favorites, Self::Added, Self::Discovery];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::All => "Вся коллекция",
-            Self::Favorites => "Избранное",
-            Self::Added => "Новое",
-            Self::Discovery => "Открытия",
-        }
-    }
-}
+const ALL_SEEDS: [WaveSeed; 4] = [
+    WaveSeed::All,
+    WaveSeed::Favorites,
+    WaveSeed::Added,
+    WaveSeed::Discovery,
+];
+const ALL_MOODS: [WaveMood; 5] = [
+    WaveMood::Any,
+    WaveMood::Calm,
+    WaveMood::Energetic,
+    WaveMood::Nocturnal,
+    WaveMood::Bright,
+];
+const ALL_FRESHNESS: [WaveFreshness; 3] = [
+    WaveFreshness::Balanced,
+    WaveFreshness::Familiar,
+    WaveFreshness::Unexplored,
+];
 
 #[derive(Clone)]
 struct ArtistSummary {
@@ -71,7 +72,8 @@ pub(super) struct HomeCache {
 }
 
 enum HomeAction {
-    StartWave(WaveSeed),
+    StartWave,
+    DislikeCurrent,
     ToggleFocus,
     OpenNow,
     TogglePlay,
@@ -394,71 +396,6 @@ impl Player {
         };
     }
 
-    fn wave_candidates(&self, seed: WaveSeed) -> Vec<PathBuf> {
-        match seed {
-            WaveSeed::All => {
-                let mut tracks: Vec<PathBuf> = self
-                    .catalog
-                    .tracks
-                    .iter()
-                    .filter(|t| !t.missing)
-                    .map(|t| t.path.clone())
-                    .collect();
-                if tracks.is_empty() {
-                    tracks = self.state.queue.clone();
-                }
-                tracks
-            }
-            WaveSeed::Favorites => self
-                .catalog
-                .tracks
-                .iter()
-                .filter(|t| !t.missing && self.catalog.favorites.contains(&t.path))
-                .map(|t| t.path.clone())
-                .collect(),
-            WaveSeed::Added => self
-                .catalog
-                .added
-                .iter()
-                .filter(|path| self.catalog.track(path).is_some_and(|t| !t.missing))
-                .cloned()
-                .collect(),
-            WaveSeed::Discovery => {
-                let recent_set: HashSet<&Path> =
-                    self.catalog.recent.iter().map(PathBuf::as_path).collect();
-                let mut tracks: Vec<PathBuf> = self
-                    .catalog
-                    .tracks
-                    .iter()
-                    .filter(|t| !t.missing && !recent_set.contains(t.path.as_path()))
-                    .map(|t| t.path.clone())
-                    .collect();
-                if tracks.is_empty() {
-                    tracks = self
-                        .catalog
-                        .tracks
-                        .iter()
-                        .filter(|t| !t.missing)
-                        .map(|t| t.path.clone())
-                        .collect();
-                }
-                tracks
-            }
-        }
-    }
-
-    fn start_wave_mix(&mut self, seed: WaveSeed) {
-        let tracks = self.wave_candidates(seed);
-        if tracks.is_empty() {
-            self.notify("Нет подходящих треков для волны".into());
-            return;
-        }
-        let count = tracks.len();
-        if self.play_shuffled_queue(tracks) {
-            self.notify(format!("ВОЛНА · {} · {}", seed.label(), track_count(count)));
-        }
-    }
-
     fn play_artist(&mut self, artist_name: &str) {
         let mut tracks: Vec<_> = self
             .catalog
@@ -536,7 +473,17 @@ impl Player {
         let playing = self.playing;
         let position = self.state.position;
         let total = self.total;
-        let selected_seed = self.layout.wave_seed;
+        let wave_active = self.wave_session.active;
+        let wave_reason = current_path
+            .as_deref()
+            .map(|p| self.wave_session.reason_for(p))
+            .unwrap_or("микс коллекции");
+        let acoustic_done = self.catalog.acoustic_done;
+        let acoustic_total = self.catalog.acoustic_total;
+        let has_graph = !self.enrichment.is_empty();
+        let selected_seed = self.state.wave.seed;
+        let selected_mood = self.state.wave.mood;
+        let selected_freshness = self.state.wave.freshness;
         let has_favorites = self.layout.home_cache.favorites_count > 0;
         let has_added = !self.layout.home_cache.added.is_empty();
         let depth = self.state.appearance.depth;
@@ -626,16 +573,26 @@ impl Player {
                                     .font(label_font(if wide { 28.0 } else { 22.0 }))
                                     .color(p.hi),
                             );
-                            label(
-                                ui,
-                                p,
-                                "Быстрый поток по коллекции · умные рекомендации и анализ звука в Этапе 4",
-                                11.0,
-                            );
+                            let status_line = match (acoustic_total > 0, acoustic_done < acoustic_total, has_graph) {
+                                (true, true, true) => format!(
+                                    "Анализ звука: {acoustic_done} / {acoustic_total} · граф артистов подключён"
+                                ),
+                                (true, true, false) => {
+                                    format!("Анализ звука: {acoustic_done} / {acoustic_total}")
+                                }
+                                (true, false, true) => {
+                                    "Анализ звука готов · граф артистов подключён".into()
+                                }
+                                (true, false, false) => {
+                                    "Анализ звука готов · подбор по звучанию и истории".into()
+                                }
+                                (false, _, _) => "Умный локальный поток по вашей коллекции".into(),
+                            };
+                            label(ui, p, status_line, 11.0);
                             ui.add_space(10.0);
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                                for seed in WaveSeed::ALL {
+                                for seed in ALL_SEEDS {
                                     let enabled = match seed {
                                         WaveSeed::Favorites => has_favorites,
                                         WaveSeed::Added => has_added,
@@ -644,20 +601,55 @@ impl Player {
                                     let selected = selected_seed == seed;
                                     if ui
                                         .add_enabled_ui(enabled, |ui| {
-                                            button(ui, p, seed.label(), selected)
+                                            button(ui, p, wave::seed_label(seed), selected)
                                         })
                                         .inner
                                         .clicked()
                                     {
-                                        self.layout.wave_seed = seed;
+                                        self.state.wave.seed = seed;
+                                        self.dirty = true;
+                                    }
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                                for mood in ALL_MOODS {
+                                    if button(ui, p, wave::mood_label(mood), selected_mood == mood)
+                                        .clicked()
+                                    {
+                                        self.state.wave.mood = mood;
+                                        self.dirty = true;
+                                    }
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                                for freshness in ALL_FRESHNESS {
+                                    if button(
+                                        ui,
+                                        p,
+                                        wave::freshness_label(freshness),
+                                        selected_freshness == freshness,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.state.wave.freshness = freshness;
+                                        self.dirty = true;
                                     }
                                 }
                             });
                             ui.add_space(12.0);
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-                                if primary_wave_button(ui, p, "ЗАПУСТИТЬ ВОЛНУ").clicked() {
-                                    *action = Some(HomeAction::StartWave(self.layout.wave_seed));
+                                let cta = if wave_active {
+                                    "ОБНОВИТЬ ВОЛНУ"
+                                } else {
+                                    "ЗАПУСТИТЬ ВОЛНУ"
+                                };
+                                if primary_wave_button(ui, p, cta).clicked() {
+                                    *action = Some(HomeAction::StartWave);
                                 }
                                 if ui
                                     .add_enabled_ui(queue_len > 0, |ui| {
@@ -692,14 +684,21 @@ impl Player {
                                 ui.set_width(w);
                                 if let Some(title) = &current_title {
                                     ui.horizontal(|ui| {
+                                        let deck_status = if wave_active {
+                                            format!("ВОЛНА · {wave_reason}")
+                                        } else if playing {
+                                            "СЕЙЧАС В ЭФИРЕ".into()
+                                        } else {
+                                            "НА ПАУЗЕ".into()
+                                        };
                                         ui.label(
-                                            RichText::new(if playing {
-                                                "СЕЙЧАС В ЭФИРЕ"
-                                            } else {
-                                                "НА ПАУЗЕ"
-                                            })
-                                            .font(label_font(10.0))
-                                            .color(if playing { p.acc } else { p.dim }),
+                                            RichText::new(deck_status)
+                                                .font(label_font(10.0))
+                                                .color(if playing || wave_active {
+                                                    p.acc
+                                                } else {
+                                                    p.dim
+                                                }),
                                         );
                                         ui.with_layout(
                                             egui::Layout::right_to_left(Align::Center),
@@ -805,6 +804,12 @@ impl Player {
                                         .clicked()
                                         {
                                             *action = Some(HomeAction::NextTrack);
+                                        }
+                                        if button(ui, p, "МИМО", false)
+                                            .on_hover_text("Не нравится · X")
+                                            .clicked()
+                                        {
+                                            *action = Some(HomeAction::DislikeCurrent);
                                         }
                                         if button(ui, p, "СЕЙЧАС", false).clicked() {
                                             *action = Some(HomeAction::OpenNow);
@@ -1642,7 +1647,8 @@ impl Player {
 
         if let Some(action) = action {
             match action {
-                HomeAction::StartWave(seed) => self.start_wave_mix(seed),
+                HomeAction::StartWave => self.start_wave(WaveAnchor::None),
+                HomeAction::DislikeCurrent => self.dislike_current(),
                 HomeAction::ToggleFocus => self.toggle_focus(),
                 HomeAction::OpenNow => {
                     self.layout.settings = false;
@@ -1727,22 +1733,12 @@ mod tests {
     }
 
     #[test]
-    fn wave_mix_seeds_select_expected_tracks() {
+    fn wave_starts_from_home_and_respects_selected_seed() {
         let mut player = sample_player();
-
-        assert_eq!(player.wave_candidates(WaveSeed::All).len(), 3);
-        assert_eq!(player.wave_candidates(WaveSeed::Favorites), vec![PathBuf::from("a.flac")]);
-        assert_eq!(
-            player.wave_candidates(WaveSeed::Added),
-            vec![PathBuf::from("c.mp3"), PathBuf::from("b.opus")]
-        );
-        assert_eq!(
-            player.wave_candidates(WaveSeed::Discovery),
-            vec![PathBuf::from("c.mp3")]
-        );
-
-        player.start_wave_mix(WaveSeed::Discovery);
-        assert!(player.state.shuffle);
+        player.state.wave.seed = WaveSeed::Discovery;
+        player.start_wave(WaveAnchor::None);
+        assert!(player.wave_session.active);
+        assert!(!player.state.shuffle);
         assert_eq!(player.state.queue, vec![PathBuf::from("c.mp3")]);
         assert_eq!(player.state.track, 0);
     }

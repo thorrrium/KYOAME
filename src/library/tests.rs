@@ -61,7 +61,7 @@ fn wait_index(library: &Library, ready: impl Fn(&super::Snapshot) -> bool) -> su
     let deadline = Instant::now() + Duration::from_secs(40);
     while Instant::now() < deadline {
         match library.receive() {
-            Some(Event::Index(index)) if ready(&index) => return index,
+            Some(Event::Index(index)) if ready(&index) => return *index,
             Some(Event::Error(error)) => panic!("{error}"),
             Some(_) => {}
             None => thread::sleep(Duration::from_millis(5)),

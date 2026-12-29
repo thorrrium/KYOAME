@@ -31,6 +31,42 @@ pub struct PlayerState {
     pub library_rain: LibraryRain,
     pub optics: Optics,
     pub appearance: Appearance,
+    pub wave: WavePrefs,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum WaveSeed {
+    #[default]
+    All,
+    Favorites,
+    Added,
+    Discovery,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum WaveMood {
+    #[default]
+    Any,
+    Calm,
+    Energetic,
+    Nocturnal,
+    Bright,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum WaveFreshness {
+    #[default]
+    Balanced,
+    Familiar,
+    Unexplored,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct WavePrefs {
+    pub seed: WaveSeed,
+    pub mood: WaveMood,
+    pub freshness: WaveFreshness,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -356,6 +392,7 @@ impl Default for PlayerState {
             library_rain: LibraryRain::default(),
             optics: Optics::default(),
             appearance: Appearance::default(),
+            wave: WavePrefs::default(),
         }
     }
 }
@@ -528,6 +565,7 @@ mod tests {
         assert_eq!(state.appearance.depth, DepthLevel::Deep);
         assert_eq!(state.appearance.font_scale, 100);
         assert!(!state.appearance.custom_titlebar);
+        assert_eq!(state.wave, WavePrefs::default());
         Ok(())
     }
 

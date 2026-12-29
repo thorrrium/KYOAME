@@ -25,6 +25,7 @@ mod queue_edit;
 mod settings_page;
 mod track_info;
 mod viz;
+mod wave;
 #[cfg(windows)]
 mod widget;
 mod widgets;
@@ -59,6 +60,9 @@ pub struct Player {
     spectrum_read_at: Instant,
     library: Option<Library>,
     catalog: Snapshot,
+    enrichment: std::sync::Arc<library::enrichment::EnrichmentGraph>,
+    wave_session: wave::WaveSession,
+    active_play: Option<controller::ActivePlay>,
     catalog_version: u64,
     scan_progress: Option<(usize, usize)>,
     track_gain: f32,
@@ -148,6 +152,9 @@ impl Player {
             spectrum_read_at: Instant::now(),
             library: None,
             catalog: Snapshot::default(),
+            enrichment: std::sync::Arc::new(library::enrichment::EnrichmentGraph::default()),
+            wave_session: wave::WaveSession::default(),
+            active_play: None,
             catalog_version: 0,
             scan_progress: None,
             track_gain: 0.0,
@@ -397,6 +404,7 @@ impl eframe::App for Player {
 
     fn on_exit(&mut self) {
         self.sync_audio();
+        self.flush_active_play(false);
         if let Some(saver) = &mut self.saver {
             if let Err(error) = saver.flush_and_save(&self.state) {
                 eprintln!("Не удалось сохранить настройки: {error}");

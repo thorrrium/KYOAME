@@ -10,8 +10,10 @@ use std::{
     thread,
 };
 
+pub mod acoustics;
 pub mod covers;
 mod db;
+pub mod enrichment;
 mod loudness;
 mod playlist;
 mod tags;
@@ -33,12 +35,33 @@ pub fn title_from_path(path: &Path) -> Cow<'_, str> {
         .to_string_lossy()
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct PlayEventRecord {
+    pub path: PathBuf,
+    pub played_sec: f64,
+    pub duration_sec: f64,
+    pub skipped: bool,
+    pub organic: bool,
+    pub hour: u8,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TrackBehavior {
+    pub plays: u32,
+    pub completions: u32,
+    pub early_skips: u32,
+    pub avg_ratio: f32,
+    pub last_played_at: i64,
+    pub hour_hits: [u16; 4],
+}
+
 #[derive(Default)]
 pub struct Track {
     pub path: PathBuf,
     pub title: String,
     pub artist: Option<String>,
     pub album: Option<String>,
+    pub genre: Option<String>,
     pub year: Option<u32>,
     pub number: Option<u32>,
     pub bitrate: Option<u32>,
@@ -52,6 +75,7 @@ pub struct Track {
     pub lufs: Option<f64>,
     pub peak: Option<f64>,
     pub analysis_error: Option<String>,
+    pub acoustics: Option<acoustics::AcousticVector>,
 }
 
 impl Track {
@@ -85,6 +109,10 @@ pub struct Snapshot {
     pub playlists: Vec<Playlist>,
     pub recent: Vec<PathBuf>,
     pub added: Vec<PathBuf>,
+    pub dislikes: HashSet<PathBuf>,
+    pub behavior: HashMap<PathBuf, TrackBehavior>,
+    pub acoustic_done: usize,
+    pub acoustic_total: usize,
     index: HashMap<PathBuf, usize>,
     search: Vec<String>,
 }
@@ -107,14 +135,20 @@ impl Snapshot {
             .enumerate()
             .map(|(i, track)| (track.path.clone(), i))
             .collect();
+        let acoustic_total = tracks.iter().filter(|track| !track.missing).count();
+        let acoustic_done = tracks
+            .iter()
+            .filter(|track| !track.missing && track.acoustics.is_some())
+            .count();
         let search = tracks
             .iter()
             .map(|track| {
                 format!(
-                    "{}\n{}\n{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}\n{}\n{}",
                     track.title,
                     track.artist.as_deref().unwrap_or_default(),
                     track.album.as_deref().unwrap_or_default(),
+                    track.genre.as_deref().unwrap_or_default(),
                     track.path.display(),
                     track.year.map_or_else(String::new, |year| year.to_string())
                 )
@@ -126,6 +160,8 @@ impl Snapshot {
             folders,
             favorites,
             glyphs,
+            acoustic_done,
+            acoustic_total,
             index,
             search,
             ..Self::default()
@@ -157,6 +193,9 @@ pub enum Command {
     ImportFiles(Vec<PathBuf>),
     Scan { verify: bool },
     SetFavorite(PathBuf, bool),
+    SetDislike(PathBuf, bool),
+    ClearDislikes,
+    RecordPlayEvent(PlayEventRecord),
     Played(PathBuf),
     ImportPlaylist(PathBuf),
     ExportPlaylist(PathBuf, Vec<PathBuf>),
@@ -168,11 +207,16 @@ pub enum Command {
 }
 
 pub enum Event {
-    Index(Snapshot),
+    Index(Box<Snapshot>),
     Progress { done: usize, total: usize },
     ScanFinished,
     Measured(PathBuf, Option<f64>, Option<f64>, Option<String>),
+    AcousticMeasured(PathBuf, Option<acoustics::AcousticVector>, Option<String>),
     FavoriteChanged(PathBuf, bool),
+    DislikeChanged(PathBuf, bool),
+    DislikesCleared,
+    BehaviorUpdated(PathBuf, TrackBehavior),
+    Enrichment(Arc<enrichment::EnrichmentGraph>),
     Playlists(Vec<Playlist>),
     Recent(PathBuf),
     Cover(PathBuf, Option<covers::RgbaImage>),
@@ -255,6 +299,29 @@ impl Snapshot {
             track.lufs = lufs;
             track.peak = peak;
             track.analysis_error = error;
+        }
+    }
+
+    pub fn apply_acoustics(
+        &mut self,
+        path: &Path,
+        acoustics: Option<acoustics::AcousticVector>,
+        genre: Option<String>,
+    ) {
+        if let Some(&index) = self.index.get(path) {
+            let track = &mut self.tracks[index];
+            let was_none = track.acoustics.is_none();
+            if let Some(vec) = acoustics {
+                track.acoustics = Some(vec);
+                if was_none && !track.missing {
+                    self.acoustic_done = (self.acoustic_done + 1).min(self.acoustic_total);
+                }
+            }
+            if track.genre.is_none()
+                && let Some(g) = genre
+            {
+                track.genre = Some(g);
+            }
         }
     }
 }

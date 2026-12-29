@@ -50,6 +50,12 @@ pub(super) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>)> {
         .unwrap_or_else(|| title_from_path(path).into_owned());
     let artist = tags().find_map(|tag| tag.artist().map(|v| v.into_owned()));
     let album = tags().find_map(|tag| tag.album().map(|v| v.into_owned()));
+    let genre = tags().find_map(|tag| {
+        tag.genre()
+            .or_else(|| tag.get_string(&ItemKey::Genre).map(std::borrow::Cow::Borrowed))
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    });
     let year = tags().find_map(Accessor::year);
     let track_number = tags().find_map(Accessor::track);
     let tag_number = |key| tags().find_map(|tag| tag.get_string(&key).and_then(number));
@@ -66,6 +72,7 @@ pub(super) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>)> {
             title,
             artist,
             album,
+            genre,
             year,
             number: track_number,
             bitrate: file.properties().audio_bitrate(),
@@ -78,4 +85,15 @@ pub(super) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>)> {
         },
         cover,
     ))
+}
+
+pub(super) fn read_genre(path: &Path) -> Option<String> {
+    let file = Probe::open(path).ok()?.guess_file_type().ok()?.read().ok()?;
+    let tags = || file.primary_tag().into_iter().chain(file.tags().iter());
+    tags().find_map(|tag| {
+        tag.genre()
+            .or_else(|| tag.get_string(&ItemKey::Genre).map(std::borrow::Cow::Borrowed))
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    })
 }

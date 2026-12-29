@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     time::Duration,
@@ -7,7 +7,23 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{Playlist, Result, Snapshot, Track, covers, tags, title_from_path};
+use super::{
+    PlayEventRecord, Playlist, Result, Snapshot, Track, TrackBehavior,
+    acoustics::{self, ACOUSTIC_VERSION, AcousticVector},
+    covers, tags, title_from_path,
+};
+
+pub(super) enum AnalysisKind {
+    LoudnessAndAcoustics,
+    AcousticsOnly,
+}
+
+pub(super) struct AnalysisJob {
+    pub(super) path: PathBuf,
+    pub(super) stamp: String,
+    pub(super) kind: AnalysisKind,
+    pub(super) need_genre: bool,
+}
 
 pub(super) trait ExecuteCached {
     fn execute_cached(&self, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<usize>;
@@ -61,13 +77,43 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
     ",
     )?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))? == 0 {
+    let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
+    if version == 0 {
         tx.execute_batch(
             "
             ALTER TABLE tracks ADD COLUMN number INTEGER;
             ALTER TABLE tracks ADD COLUMN bitrate INTEGER;
             ALTER TABLE tracks ADD COLUMN added INTEGER NOT NULL DEFAULT 0;
             PRAGMA user_version = 1;
+        ",
+        )?;
+    }
+    if version < 2 {
+        tx.execute_batch(
+            "
+            ALTER TABLE tracks ADD COLUMN genre TEXT;
+            ALTER TABLE tracks ADD COLUMN acoustic_ver INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE tracks ADD COLUMN acoustic_blob BLOB;
+            CREATE TABLE IF NOT EXISTS dislikes (
+                path TEXT PRIMARY KEY,
+                created INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS play_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                path TEXT NOT NULL,
+                played_at INTEGER NOT NULL,
+                played_sec REAL NOT NULL,
+                duration_sec REAL NOT NULL,
+                played_ratio REAL NOT NULL,
+                skipped INTEGER NOT NULL,
+                organic INTEGER NOT NULL,
+                hour INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS play_events_by_path ON play_events(path);
+            CREATE INDEX IF NOT EXISTS play_events_by_time ON play_events(played_at DESC);
+            CREATE INDEX IF NOT EXISTS tracks_to_acoustics ON tracks(path)
+                WHERE acoustic_ver < 1 AND NOT missing AND stamp IS NOT NULL;
+            PRAGMA user_version = 2;
         ",
         )?;
     }
@@ -84,11 +130,13 @@ pub(super) fn folders(db: &Connection) -> Result<Vec<PathBuf>> {
 pub(super) fn read_snapshot(db: &Connection) -> Result<Snapshot> {
     let mut statement = db.prepare("
         SELECT path, title, artist, album, year, duration, glyph, cover IS NOT NULL,
-               missing, tag_error, replay_gain, replay_peak, lufs, peak, analysis_error, number, bitrate
+               missing, tag_error, replay_gain, replay_peak, lufs, peak, analysis_error,
+               number, bitrate, genre, acoustic_blob
         FROM tracks WHERE manual OR EXISTS (SELECT 1 FROM folder_tracks WHERE folder_tracks.path = tracks.path)
         ORDER BY title COLLATE NOCASE, path
     ")?;
     let rows = statement.query_map([], |row| {
+        let blob: Option<Vec<u8>> = row.get(18)?;
         Ok(Track {
             path: PathBuf::from(row.get::<_, String>(0)?),
             title: row.get(1)?,
@@ -107,16 +155,23 @@ pub(super) fn read_snapshot(db: &Connection) -> Result<Snapshot> {
             analysis_error: row.get(14)?,
             number: row.get(15)?,
             bitrate: row.get(16)?,
+            genre: row.get(17)?,
+            acoustics: blob.as_deref().and_then(acoustics::decode_blob),
         })
     })?;
     let tracks = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     let mut statement = db.prepare("SELECT path FROM favorites")?;
     let rows = statement.query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))?;
     let favorites = rows.collect::<rusqlite::Result<HashSet<_>>>()?;
+    let mut statement = db.prepare("SELECT path FROM dislikes")?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))?;
+    let dislikes = rows.collect::<rusqlite::Result<HashSet<_>>>()?;
     let mut statement = db.prepare("SELECT glyph, pixels FROM glyph_covers")?;
     let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let glyphs = rows.collect::<rusqlite::Result<_>>()?;
     let mut snapshot = Snapshot::new(tracks, folders(db)?, favorites, glyphs);
+    snapshot.dislikes = dislikes;
+    snapshot.behavior = read_behavior(db)?;
     snapshot.playlists = playlists(db)?;
     snapshot.recent = paths(
         db,
@@ -129,6 +184,141 @@ pub(super) fn read_snapshot(db: &Connection) -> Result<Snapshot> {
         ORDER BY added DESC, rowid DESC LIMIT 100",
     )?;
     Ok(snapshot)
+}
+
+fn read_behavior(db: &Connection) -> Result<HashMap<PathBuf, TrackBehavior>> {
+    let mut map: HashMap<PathBuf, (TrackBehavior, f64)> = HashMap::new();
+    let mut stmt = db.prepare(
+        "SELECT path, played_at, played_ratio, skipped, hour FROM play_events ORDER BY played_at ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, f64>(2)?,
+            row.get::<_, i64>(3)? != 0,
+            row.get::<_, i64>(4)?,
+        ))
+    })?;
+    for row in rows {
+        let (path_str, played_at, ratio, skipped, hour) = row?;
+        let entry = map.entry(PathBuf::from(path_str)).or_default();
+        let b = &mut entry.0;
+        b.plays += 1;
+        if ratio >= 0.70 {
+            b.completions += 1;
+        }
+        if skipped {
+            b.early_skips += 1;
+        }
+        entry.1 += ratio.clamp(0.0, 1.0);
+        b.avg_ratio = (entry.1 / f64::from(b.plays)) as f32;
+        if played_at > b.last_played_at {
+            b.last_played_at = played_at;
+        }
+        let bucket = ((hour.clamp(0, 23) as usize) / 6).min(3);
+        b.hour_hits[bucket] = b.hour_hits[bucket].saturating_add(1);
+    }
+    Ok(map.into_iter().map(|(k, (b, _))| (k, b)).collect())
+}
+
+pub(super) fn record_play_event(db: &Connection, rec: &PlayEventRecord) -> Result<TrackBehavior> {
+    let path_key = key(&rec.path)?;
+    let ratio = if rec.duration_sec > 0.0 {
+        (rec.played_sec / rec.duration_sec).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    db.execute_cached(
+        "
+        INSERT INTO play_events(path, played_at, played_sec, duration_sec, played_ratio, skipped, organic, hour)
+        VALUES (?1, unixepoch('subsec') * 1000, ?2, ?3, ?4, ?5, ?6, ?7)
+    ",
+        params![
+            path_key,
+            rec.played_sec.max(0.0),
+            rec.duration_sec.max(0.0),
+            ratio,
+            rec.skipped,
+            rec.organic,
+            i64::from(rec.hour.min(23))
+        ],
+    )?;
+    let mut b = TrackBehavior::default();
+    let mut ratio_sum = 0.0f64;
+    let mut stmt = db.prepare_cached(
+        "SELECT played_at, played_ratio, skipped, hour FROM play_events WHERE path = ?1",
+    )?;
+    let rows = stmt.query_map([path_key], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, f64>(1)?,
+            row.get::<_, i64>(2)? != 0,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (played_at, r, skipped, hour) = row?;
+        b.plays += 1;
+        if r >= 0.70 {
+            b.completions += 1;
+        }
+        if skipped {
+            b.early_skips += 1;
+        }
+        ratio_sum += r.clamp(0.0, 1.0);
+        if played_at > b.last_played_at {
+            b.last_played_at = played_at;
+        }
+        let bucket = ((hour.clamp(0, 23) as usize) / 6).min(3);
+        b.hour_hits[bucket] = b.hour_hits[bucket].saturating_add(1);
+    }
+    if b.plays > 0 {
+        b.avg_ratio = (ratio_sum / f64::from(b.plays)) as f32;
+    }
+    Ok(b)
+}
+
+pub(super) fn set_dislike(db: &Connection, path: &Path, disliked: bool) -> Result<()> {
+    let sql = if disliked {
+        "INSERT OR REPLACE INTO dislikes(path, created) VALUES (?1, unixepoch('subsec') * 1000)"
+    } else {
+        "DELETE FROM dislikes WHERE path = ?1"
+    };
+    db.execute_cached(sql, [key(path)?])?;
+    Ok(())
+}
+
+pub(super) fn clear_dislikes(db: &Connection) -> Result<()> {
+    db.execute("DELETE FROM dislikes", [])?;
+    Ok(())
+}
+
+pub(super) fn save_acoustics(
+    db: &Connection,
+    path: &Path,
+    stamp: &str,
+    vec: Option<&AcousticVector>,
+    genre: Option<&str>,
+) -> Result<bool> {
+    let blob = vec.map(acoustics::encode_blob);
+    let updated = db.execute_cached(
+        "
+        UPDATE tracks
+        SET acoustic_ver = ?3,
+            acoustic_blob = COALESCE(?4, acoustic_blob),
+            genre = COALESCE(genre, ?5)
+        WHERE path = ?1 AND stamp = ?2 AND NOT missing
+    ",
+        params![
+            key(path)?,
+            stamp,
+            ACOUSTIC_VERSION,
+            blob.as_ref().map(|b| b.as_slice()),
+            genre
+        ],
+    )?;
+    Ok(updated != 0)
 }
 
 fn paths(db: &Connection, sql: &str) -> Result<Vec<PathBuf>> {
@@ -243,18 +433,20 @@ pub(super) fn update_path(db: &Connection, path: &Path, manual: bool, force: boo
     cache_glyph(db, &track.glyph)?;
     db.execute_cached(
         "
-        INSERT INTO tracks(path, stamp, title, artist, album, year, duration, glyph, cover, manual,
+        INSERT INTO tracks(path, stamp, title, artist, album, genre, year, duration, glyph, cover, manual,
                            tag_error, replay_gain, replay_peak, number, bitrate, added)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16, unixepoch('subsec') * 1000)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?17, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?15, ?16, unixepoch('subsec') * 1000)
         ON CONFLICT(path) DO UPDATE SET
             lufs = CASE WHEN stamp = excluded.stamp AND NOT ?14 THEN lufs END,
             peak = CASE WHEN stamp = excluded.stamp AND NOT ?14 THEN peak END,
             analyzed = CASE WHEN stamp = excluded.stamp AND NOT ?14 THEN analyzed ELSE 0 END,
             analysis_error = CASE WHEN stamp = excluded.stamp AND NOT ?14 THEN analysis_error END,
+            acoustic_ver = CASE WHEN stamp = excluded.stamp AND NOT ?14 THEN acoustic_ver ELSE 0 END,
+            acoustic_blob = CASE WHEN stamp = excluded.stamp AND NOT ?14 THEN acoustic_blob END,
             stamp = excluded.stamp, title = excluded.title, artist = excluded.artist,
-            album = excluded.album, year = excluded.year, duration = excluded.duration,
-            glyph = excluded.glyph, cover = excluded.cover, manual = manual OR excluded.manual,
-            missing = 0, tag_error = excluded.tag_error,
+            album = excluded.album, genre = COALESCE(excluded.genre, genre), year = excluded.year,
+            duration = excluded.duration, glyph = excluded.glyph, cover = excluded.cover,
+            manual = manual OR excluded.manual, missing = 0, tag_error = excluded.tag_error,
             replay_gain = excluded.replay_gain, replay_peak = excluded.replay_peak,
             number = excluded.number, bitrate = excluded.bitrate,
             added = CASE WHEN added = 0 THEN excluded.added ELSE added END
@@ -275,7 +467,8 @@ pub(super) fn update_path(db: &Connection, path: &Path, manual: bool, force: boo
             track.replay_peak,
             force,
             track.number,
-            track.bitrate
+            track.bitrate,
+            track.genre
         ],
     )?;
     Ok(())
@@ -339,19 +532,69 @@ pub(super) fn known(db: &Connection, path: &Path) -> Result<bool> {
 pub(super) fn next_analysis(
     db: &Connection,
     preferred: Option<&Path>,
-) -> Result<Option<(PathBuf, String)>> {
+) -> Result<Option<AnalysisJob>> {
     if let Some(path) = preferred.and_then(Path::to_str)
-        && let Some(stamp) = db.query_row("
-            SELECT stamp FROM tracks WHERE path = ?1 AND NOT analyzed AND NOT missing AND stamp IS NOT NULL
+        && let Some((stamp, analyzed, genre_missing)) = db
+            .query_row(
+                "
+            SELECT stamp, analyzed, genre IS NULL FROM tracks
+            WHERE path = ?1 AND (NOT analyzed OR acoustic_ver < ?2)
+              AND NOT missing AND stamp IS NOT NULL
               AND (manual OR EXISTS (SELECT 1 FROM folder_tracks WHERE folder_tracks.path = tracks.path AND present))
-        ", [path], |row| row.get(0)).optional()?
+        ",
+                params![path, ACOUSTIC_VERSION],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0, row.get::<_, i64>(2)? != 0)),
+            )
+            .optional()?
     {
-        return Ok(Some((PathBuf::from(path), stamp)));
+        return Ok(Some(AnalysisJob {
+            path: PathBuf::from(path),
+            stamp,
+            kind: if analyzed {
+                AnalysisKind::AcousticsOnly
+            } else {
+                AnalysisKind::LoudnessAndAcoustics
+            },
+            need_genre: genre_missing,
+        }));
     }
-    let job = db.query_row("
-        SELECT path, stamp FROM tracks WHERE NOT analyzed AND NOT missing AND stamp IS NOT NULL
+    if let Some((path, stamp, genre_missing)) = db
+        .query_row(
+            "
+        SELECT path, stamp, genre IS NULL FROM tracks
+        WHERE NOT analyzed AND NOT missing AND stamp IS NOT NULL
           AND (manual OR EXISTS (SELECT 1 FROM folder_tracks WHERE folder_tracks.path = tracks.path AND present))
         ORDER BY path LIMIT 1
-    ", [], |row| Ok((PathBuf::from(row.get::<_, String>(0)?), row.get(1)?))).optional()?;
+    ",
+            [],
+            |row| Ok((PathBuf::from(row.get::<_, String>(0)?), row.get::<_, String>(1)?, row.get::<_, i64>(2)? != 0)),
+        )
+        .optional()?
+    {
+        return Ok(Some(AnalysisJob {
+            path,
+            stamp,
+            kind: AnalysisKind::LoudnessAndAcoustics,
+            need_genre: genre_missing,
+        }));
+    }
+    let job = db
+        .query_row(
+            "
+        SELECT path, stamp, genre IS NULL FROM tracks
+        WHERE acoustic_ver < ?1 AND NOT missing AND stamp IS NOT NULL
+          AND (manual OR EXISTS (SELECT 1 FROM folder_tracks WHERE folder_tracks.path = tracks.path AND present))
+        ORDER BY path LIMIT 1
+    ",
+            [ACOUSTIC_VERSION],
+            |row| Ok((PathBuf::from(row.get::<_, String>(0)?), row.get::<_, String>(1)?, row.get::<_, i64>(2)? != 0)),
+        )
+        .optional()?
+        .map(|(path, stamp, need_genre)| AnalysisJob {
+            path,
+            stamp,
+            kind: AnalysisKind::AcousticsOnly,
+            need_genre,
+        });
     Ok(job)
 }

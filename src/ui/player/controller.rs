@@ -5,8 +5,18 @@ use pslsvt_snd::audio::{
     shuffled_round,
 };
 
-use super::{LOST_TOAST, Player, queue_edit};
-use crate::library::{self, Command as LibraryCommand, Event as LibraryEvent, Library};
+use super::{LOST_TOAST, Player, queue_edit, wave};
+use crate::library::{
+    self, Command as LibraryCommand, Event as LibraryEvent, Library, PlayEventRecord,
+};
+
+pub(super) struct ActivePlay {
+    path: PathBuf,
+    listened_sec: f64,
+    last_pos: f64,
+    total_sec: f64,
+    organic: bool,
+}
 
 impl Player {
     pub(super) fn audio_files(&mut self, files: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -158,6 +168,11 @@ impl Player {
     }
 
     pub(super) fn cue(&mut self, track: usize, position: f64, paused: bool) {
+        if let Some(next_path) = self.state.queue.get(track).cloned()
+            && self.active_play.as_ref().is_some_and(|ap| ap.path != next_path)
+        {
+            self.flush_active_play(false);
+        }
         self.apply_track_gain(track);
         let Some(engine) = &self.engine else { return };
         if let Err(error) = engine.cue(track, position, paused) {
@@ -175,6 +190,11 @@ impl Player {
         self.ended = false;
         self.track_error = false;
         self.dirty = true;
+        if !paused
+            && let Some(path) = self.state.queue.get(track).cloned()
+        {
+            self.start_active_play(path, position, self.total, false);
+        }
     }
 
     pub(super) fn set_playing(&mut self, playing: bool) {
@@ -201,6 +221,13 @@ impl Player {
     }
 
     pub(super) fn step(&mut self, offset: isize) {
+        if self.wave_session.active && offset > 0 {
+            self.flush_active_play(false);
+            if self.wave_session.consecutive_skips >= 2 {
+                self.adapt_wave_now();
+                return;
+            }
+        }
         if self.state.shuffle {
             if offset < 0 {
                 if self.shuffle_history.len() > 1 {
@@ -302,6 +329,14 @@ impl Player {
                 PlayerEvent::SegmentStart {
                     track, total_sec, ..
                 } => {
+                    if let Some(new_path) = self.state.queue.get(track).cloned() {
+                        if self.active_play.as_ref().is_some_and(|ap| ap.path != new_path) {
+                            self.flush_active_play(true);
+                        }
+                        if self.active_play.is_none() {
+                            self.start_active_play(new_path, 0.0, total_sec, true);
+                        }
+                    }
                     if self.state.shuffle && self.shuffle_history.last() != Some(&track) {
                         if self.shuffle_history.len() == 1024 {
                             self.shuffle_history.remove(0);
@@ -316,11 +351,16 @@ impl Player {
                     self.record_recent();
                 }
                 PlayerEvent::EndOfQueue => {
-                    self.set_playing(false);
-                    self.ended = true;
-                    self.recent_track = None;
-                    if !skipped {
-                        self.notify("ОЧЕРЕДЬ · КОНЕЦ".into());
+                    self.flush_active_play(true);
+                    if self.wave_session.active {
+                        self.refill_wave_queue();
+                    } else {
+                        self.set_playing(false);
+                        self.ended = true;
+                        self.recent_track = None;
+                        if !skipped {
+                            self.notify("ОЧЕРЕДЬ · КОНЕЦ".into());
+                        }
                     }
                 }
                 PlayerEvent::TrackSkipped { track, error } => {
@@ -352,6 +392,16 @@ impl Player {
             }
         }
         if self.loaded {
+            if self.playing
+                && let Some(ap) = self.active_play.as_mut()
+            {
+                let delta = position - ap.last_pos;
+                if delta > 0.0 && delta <= 2.5 {
+                    ap.listened_sec += delta;
+                }
+                ap.last_pos = position;
+                ap.total_sec = total.max(ap.total_sec);
+            }
             if self.state.position != position {
                 self.state.position = position;
                 if (self.state.position - self.saved_position).abs() >= 1.0 {
@@ -363,9 +413,21 @@ impl Player {
     }
 
     pub(super) fn play_catalog_queue(&mut self, queue: Vec<PathBuf>, index: usize) {
+        self.wave_session.deactivate();
+        self.play_catalog_queue_raw(queue, index, false);
+    }
+
+    fn play_catalog_queue_raw(&mut self, queue: Vec<PathBuf>, index: usize, force_linear: bool) {
         let previous = std::mem::replace(&mut self.state.queue, queue);
-        let order = self.new_queue_order(index);
+        let order = if force_linear {
+            Vec::new()
+        } else {
+            self.new_queue_order(index)
+        };
         if self.send_queue(order, index) {
+            if force_linear {
+                self.state.shuffle = false;
+            }
             self.shuffle_history.clear();
             self.total = 0.0;
             self.dirty = true;
@@ -375,25 +437,174 @@ impl Player {
         }
     }
 
-    pub(super) fn play_shuffled_queue(&mut self, queue: Vec<PathBuf>) -> bool {
-        if queue.is_empty() {
-            return false;
-        }
-        let order = shuffled_queue(queue.len(), None);
-        let Some(&start) = order.first() else {
-            return false;
-        };
-        let previous = std::mem::replace(&mut self.state.queue, queue);
-        if self.send_queue(order, start) {
-            self.state.shuffle = true;
-            self.shuffle_history.clear();
-            self.total = 0.0;
-            self.dirty = true;
-            self.cue(start, 0.0, false);
-            true
+    fn current_local_hour(&mut self) -> u8 {
+        self.layout
+            .clock
+            .label()
+            .split(':')
+            .next()
+            .and_then(|h| h.parse::<u8>().ok())
+            .unwrap_or(12)
+            .min(23)
+    }
+
+    fn start_active_play(&mut self, path: PathBuf, pos: f64, total: f64, organic: bool) {
+        let duration = if total > 0.0 {
+            total
         } else {
-            self.state.queue = previous;
-            false
+            self.catalog
+                .track(&path)
+                .and_then(|t| t.duration)
+                .unwrap_or(0.0)
+        };
+        self.active_play = Some(ActivePlay {
+            path,
+            listened_sec: 0.0,
+            last_pos: pos,
+            total_sec: duration,
+            organic,
+        });
+    }
+
+    pub(super) fn flush_active_play(&mut self, natural_end: bool) {
+        let Some(ap) = self.active_play.take() else {
+            return;
+        };
+        let total = if ap.total_sec > 0.0 {
+            ap.total_sec
+        } else {
+            self.catalog
+                .track(&ap.path)
+                .and_then(|t| t.duration)
+                .unwrap_or(0.0)
+        };
+        let played_sec = if natural_end && total > 0.0 && ap.listened_sec >= 5.0 {
+            ap.listened_sec.max(total * 0.90)
+        } else {
+            ap.listened_sec
+        };
+        if played_sec < 1.0 && !natural_end {
+            return;
+        }
+        let ratio = if total > 0.0 {
+            (played_sec / total).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        let skipped = !natural_end && played_sec < 30.0 && ratio < 0.50;
+        self.wave_session
+            .record_feedback(&ap.path, ratio, skipped, false);
+        if self.library.is_some() {
+            let hour = self.current_local_hour();
+            self.library_command(LibraryCommand::RecordPlayEvent(PlayEventRecord {
+                path: ap.path,
+                played_sec,
+                duration_sec: total,
+                skipped,
+                organic: ap.organic,
+                hour,
+            }));
+        }
+    }
+
+    fn wave_rng_seed(&self) -> u64 {
+        self.animation_start.elapsed().as_nanos() as u64
+            ^ (self.catalog_version.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            ^ (self.state.queue.len() as u64)
+    }
+
+    pub(super) fn start_wave(&mut self, anchor: wave::WaveAnchor) {
+        let config = self.state.wave;
+        self.wave_session.reset_for_start(config, anchor.clone());
+        let hour = self.current_local_hour();
+        let seed = self.wave_rng_seed();
+        let batch = wave::generate_batch(
+            &mut self.wave_session,
+            &self.catalog,
+            &self.enrichment,
+            hour,
+            wave::WAVE_BATCH_SIZE,
+            seed,
+        );
+        if batch.is_empty() {
+            self.wave_session.deactivate();
+            self.notify("Нет подходящих треков для волны".into());
+            return;
+        }
+        let queue: Vec<PathBuf> = batch.into_iter().map(|p| p.path).collect();
+        self.play_catalog_queue_raw(queue, 0, true);
+        let subtitle = match anchor {
+            wave::WaveAnchor::Track(ref p) => format!("ПО ТРЕКУ · {}", self.display_title(p)),
+            wave::WaveAnchor::Artist(ref a) => format!("ПО АРТИСТУ · {a}"),
+            wave::WaveAnchor::None => format!(
+                "{} · {}",
+                wave::seed_label(config.seed),
+                wave::mood_label(config.mood)
+            ),
+        };
+        self.notify(format!("ВОЛНА · {subtitle}"));
+    }
+
+    pub(super) fn refill_wave_queue(&mut self) {
+        self.wave_session.config = self.state.wave;
+        let hour = self.current_local_hour();
+        let seed = self.wave_rng_seed();
+        let batch = wave::generate_batch(
+            &mut self.wave_session,
+            &self.catalog,
+            &self.enrichment,
+            hour,
+            wave::WAVE_BATCH_SIZE,
+            seed,
+        );
+        if batch.is_empty() {
+            self.wave_session.deactivate();
+            self.set_playing(false);
+            self.ended = true;
+            self.notify("ВОЛНА · НЕТ ПОДХОДЯЩИХ ТРЕКОВ".into());
+            return;
+        }
+        let queue: Vec<PathBuf> = batch.into_iter().map(|p| p.path).collect();
+        self.play_catalog_queue_raw(queue, 0, true);
+    }
+
+    pub(super) fn adapt_wave_now(&mut self) {
+        self.wave_session.config = self.state.wave;
+        let hour = self.current_local_hour();
+        let seed = self.wave_rng_seed();
+        let batch = wave::generate_batch(
+            &mut self.wave_session,
+            &self.catalog,
+            &self.enrichment,
+            hour,
+            wave::WAVE_BATCH_SIZE,
+            seed,
+        );
+        if !batch.is_empty() {
+            let queue: Vec<PathBuf> = batch.into_iter().map(|p| p.path).collect();
+            self.play_catalog_queue_raw(queue, 0, true);
+            self.notify("ВОЛНА · ПОДСТРАИВАЮ ПОТОК".into());
+        } else {
+            self.wave_session.deactivate();
+            self.notify("ВОЛНА · НЕТ ПОДХОДЯЩИХ ТРЕКОВ".into());
+        }
+    }
+
+    pub(super) fn dislike_current(&mut self) {
+        let Some(path) = self.state.queue.get(self.state.track).cloned() else {
+            return;
+        };
+        self.active_play = None;
+        self.catalog.dislikes.insert(path.clone());
+        self.wave_session.record_feedback(&path, 0.0, true, true);
+        if self.library.is_some() {
+            self.library_command(LibraryCommand::SetDislike(path, true));
+        }
+        self.notify("ВОЛНА · МЕНЬШЕ ТАКОГО".into());
+        if self.wave_session.active {
+            self.adapt_wave_now();
+        } else {
+            self.step(1);
         }
     }
 
@@ -447,13 +658,16 @@ impl Player {
             };
             match event {
                 LibraryEvent::Index(index) => {
-                    self.catalog = index;
+                    self.catalog = *index;
                     self.catalog_version = self.catalog_version.wrapping_add(1);
                 }
                 LibraryEvent::Progress { done, total } => self.scan_progress = Some((done, total)),
                 LibraryEvent::ScanFinished => self.scan_progress = None,
                 LibraryEvent::Measured(path, lufs, peak, error) => {
                     self.catalog.apply_measurement(&path, lufs, peak, error);
+                }
+                LibraryEvent::AcousticMeasured(path, vec, genre) => {
+                    self.catalog.apply_acoustics(&path, vec, genre);
                 }
                 LibraryEvent::FavoriteChanged(path, favorite) => {
                     if favorite {
@@ -462,6 +676,22 @@ impl Player {
                         self.catalog.favorites.remove(&path);
                     }
                     self.catalog_version = self.catalog_version.wrapping_add(1);
+                }
+                LibraryEvent::DislikeChanged(path, disliked) => {
+                    if disliked {
+                        self.catalog.dislikes.insert(path);
+                    } else {
+                        self.catalog.dislikes.remove(&path);
+                    }
+                }
+                LibraryEvent::DislikesCleared => {
+                    self.catalog.dislikes.clear();
+                }
+                LibraryEvent::BehaviorUpdated(path, behavior) => {
+                    self.catalog.behavior.insert(path, behavior);
+                }
+                LibraryEvent::Enrichment(graph) => {
+                    self.enrichment = graph;
                 }
                 LibraryEvent::Playlists(playlists) => {
                     self.catalog.playlists = playlists;
