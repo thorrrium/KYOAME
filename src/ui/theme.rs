@@ -124,28 +124,38 @@ pub fn fonts() -> FontDefinitions {
             "cozette",
             include_bytes!("../../assets/fonts/CozetteVector.ttf").as_slice(),
         ),
+        (
+            "neodgm",
+            include_bytes!("../../assets/fonts/NeoDunggeunmo.ttf").as_slice(),
+        ),
     ] {
         fonts
             .font_data
             .insert(name.into(), FontData::from_static(bytes).into());
     }
     for (family, names) in [
-        (FontFamily::Proportional, vec!["plex", "dot"]),
-        (FontFamily::Monospace, vec!["plex", "dot"]),
+        (FontFamily::Proportional, vec!["plex", "dot", "neodgm"]),
+        (FontFamily::Monospace, vec!["plex", "dot", "neodgm"]),
         (
             FontFamily::Name("pixel".into()),
-            vec!["pixel", "cozette", "dot", "plex"],
+            vec!["pixel", "cozette", "dot", "plex", "neodgm"],
         ),
-        (FontFamily::Name("dot".into()), vec!["dot", "plex"]),
+        (FontFamily::Name("dot".into()), vec!["dot", "plex", "neodgm"]),
         (
             FontFamily::Name("glyph-cozette".into()),
-            vec!["cozette", "dot", "plex"],
+            vec!["cozette", "dot", "plex", "neodgm"],
         ),
-        (FontFamily::Name("glyph-dot".into()), vec!["dot", "plex"]),
-        (FontFamily::Name("glyph-plex".into()), vec!["plex", "dot"]),
+        (
+            FontFamily::Name("glyph-dot".into()),
+            vec!["dot", "plex", "neodgm"],
+        ),
+        (
+            FontFamily::Name("glyph-plex".into()),
+            vec!["plex", "dot", "neodgm"],
+        ),
         (
             FontFamily::Name("glyph-pixel".into()),
-            vec!["pixel", "cozette", "dot", "plex"],
+            vec!["pixel", "cozette", "dot", "plex", "neodgm"],
         ),
         // This family is used to filter the rain atlas without fallbacks.
         (FontFamily::Name("rain".into()), vec!["dot"]),
@@ -182,7 +192,7 @@ pub fn interface_fonts(choice: FontChoice) -> FontDefinitions {
     let family = match choice {
         FontChoice::Classic => return fonts,
         FontChoice::Arisetsu => {
-            let order: Vec<String> = ["cozette", "dot", "plex"]
+            let order: Vec<String> = ["cozette", "dot", "plex", "neodgm"]
                 .into_iter()
                 .map(String::from)
                 .collect();
@@ -195,7 +205,7 @@ pub fn interface_fonts(choice: FontChoice) -> FontDefinitions {
             }
             fonts.families.insert(
                 FontFamily::Name("pixel".into()),
-                ["pixel", "cozette", "dot", "plex"]
+                ["pixel", "cozette", "dot", "plex", "neodgm"]
                     .into_iter()
                     .map(String::from)
                     .collect(),

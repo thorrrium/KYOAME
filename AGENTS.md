@@ -44,7 +44,7 @@
 
 ## Интерфейс и графика
 
-22. Шрифты — только из `assets/fonts/` (вшитые: `Cozette`, `DotGothic16`, `Silkscreen`, `IBM Plex Mono`), никогда системные. Silkscreen — только латиница/цифры; кириллица и японский — DotGothic16; основной текст — IBM Plex Mono; пиксельный шрифт интерфейса/спектра — Cozette. Цепочка фолбэков — SPEC раздел 7. Тест покрытия `stage_five_strings` проверяет все активные модули интерфейса на отсутствие пропущенных символов.
+22. Шрифты — только из `assets/fonts/` (вшитые: `Cozette`, `DotGothic16`, `Silkscreen`, `IBM Plex Mono`, `NeoDunggeunmo`), никогда системные. Silkscreen — только латиница/цифры; кириллица и японский — DotGothic16; корейский (хангыль) — NeoDunggeunmo; основной текст — IBM Plex Mono; пиксельный шрифт интерфейса/спектра — Cozette. Цепочка фолбэков — SPEC раздел 7. Тест покрытия `stage_five_strings` проверяет все активные модули интерфейса на отсутствие пропущенных символов, `hangul_glyphs_supported` — поддержку хангыля.
 23. Целочисленный масштаб UI (1×/2×). Пиксельные шрифты при дробном масштабе мылятся — не допускать.
 24. Эффекты: два слоя через `egui_wgpu::Callback` — фон (10 стилей активного фона ARISETSU: сетка, дождь, лучи, бумага, фон-эквалайзер и др.) до панелей, оверлей (скан, обновлённый шум/зерно без полосы развёртки, виньетка, плёнка, вспышки глитча) после всех. С версии 1.2 буквы подсвечиваются при отрисовке текста. Хроматическая аберрация за рамками версии. Эффекты не трогают `src/audio/`.
 25. Палитры хранятся структурой и уходят в uniform; чтение «цвета по строке» на каждый глиф/кадр запрещено.
@@ -102,11 +102,12 @@ src/
       widget.rs           постоянный виджет у панели задач (Windows)
       widgets.rs          seek-48, громкость, VU, OSD и элементы окна
   library/
-    db.rs           rusqlite (схема v2: жанры, акустика, play_events, dislikes)
+    db.rs           rusqlite (схема v3: жанры, акустика, play_events, dislikes, lyrics)
     tags.rs         lofty
     worker.rs       сканирование и наблюдение за папками через notify
     covers.rs       дизеринг обложек, кеш
     loudness.rs     фоновый анализ громкости (EBU R128)
+    lyrics.rs       загрузка и кэш текстов песен (локал .lrc, теги, LRCLIB, VocaDB)
     acoustics.rs    12D акустический анализ (symphonia + realfft)
     enrichment.rs   опциональное чтение metadata.db из папок библиотеки
     enricher.rs     встроенное обогащение тегов/обложек (Deezer/iTunes/MB/VocaDB/Discogs)
@@ -114,7 +115,7 @@ src/
     playlist.rs     чтение и запись M3U
   persist.rs        serde_json, сохранение состояния (пути через dirs)
 assets/             kyoame.{svg,png,ico,rc}, reference-strings.txt
-assets/fonts/       Cozette, DotGothic16, Silkscreen, IBM Plex Mono (MIT/OFL)
+assets/fonts/       Cozette, DotGothic16, Silkscreen, IBM Plex Mono, NeoDunggeunmo (MIT/OFL)
 reference/          ARISETSU-G.html и music_03.html — референсы; old/ — старые макеты
 tools/
   build-desktop.ps1 сборка и публикация KYOAME.exe / PSLSVT-SND.exe / KYOAME-Portable.exe

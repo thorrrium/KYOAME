@@ -754,6 +754,136 @@ impl Player {
             }
         });
 
+        settings_card(ui, p, "ТЕКСТЫ ПЕСЕН (LRCLIB · VOCADB)", None, |ui| {
+            label(
+                ui,
+                p,
+                "Скачивание синхронизированных (.lrc) и обычных текстов, чтение локальных .lrc и встроенных тегов. Кэшируется в базе плеера.",
+                11.0,
+            );
+            ui.add_space(4.0);
+            label(
+                ui,
+                p,
+                format!(
+                    "В кэше: {} (синхр.: {}, инструм.: {})",
+                    self.lyrics_stats.with_text,
+                    self.lyrics_stats.synced,
+                    self.lyrics_stats.instrumental
+                ),
+                11.0,
+            );
+            ui.add_space(6.0);
+            let running = self.lyrics_job.is_some();
+            ui.add_enabled_ui(!running, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    toggle_switch(
+                        ui,
+                        p,
+                        "Только треки без текста в кэше",
+                        &mut self.lyrics_only_missing,
+                    );
+                    toggle_switch(
+                        ui,
+                        p,
+                        "Сохранять .lrc рядом с треками",
+                        &mut self.lyrics_save_lrc,
+                    );
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if running {
+                    if button(ui, p, "ОСТАНОВИТЬ", true).clicked()
+                        && let Some(handle) = &self.lyrics_job
+                    {
+                        handle.cancel();
+                    }
+                } else {
+                    let can_start = !self.catalog.tracks.is_empty();
+                    if ui
+                        .add_enabled_ui(can_start, |ui| button(ui, p, "СКАЧАТЬ ТЕКСТЫ", false))
+                        .inner
+                        .clicked()
+                    {
+                        match crate::persist::library_path() {
+                            Ok(db_path) => {
+                                let targets: Vec<_> = self
+                                    .catalog
+                                    .tracks
+                                    .iter()
+                                    .filter(|t| !t.missing)
+                                    .map(|t| crate::library::lyrics::LyricsTarget {
+                                        path: t.path.clone(),
+                                        artist: t.artist.clone(),
+                                        title: t.title.clone(),
+                                        album: t.album.clone(),
+                                        duration: t.duration,
+                                    })
+                                    .collect();
+                                if targets.is_empty() {
+                                    self.notify("В библиотеке нет доступных треков".into());
+                                } else {
+                                    let options = crate::library::lyrics::LyricsOptions {
+                                        only_missing: self.lyrics_only_missing,
+                                        save_lrc_files: self.lyrics_save_lrc,
+                                        fetch_online: true,
+                                    };
+                                    self.lyrics_progress = crate::library::lyrics::LyricsProgress {
+                                        running: true,
+                                        total: targets.len(),
+                                        ..Default::default()
+                                    };
+                                    self.lyrics_job = Some(
+                                        crate::library::lyrics::LyricsHandle::start(
+                                            db_path, targets, options,
+                                        ),
+                                    );
+                                }
+                            }
+                            Err(err) => self.notify(format!("База библиотеки недоступна: {err}")),
+                        }
+                    }
+                }
+            });
+            let lprog = &self.lyrics_progress;
+            if lprog.running || lprog.processed > 0 {
+                ui.add_space(6.0);
+                let ratio = if lprog.total > 0 {
+                    lprog.processed as f32 / lprog.total as f32
+                } else {
+                    0.0
+                };
+                ui.add(egui::ProgressBar::new(ratio).desired_height(8.0));
+                label(
+                    ui,
+                    p,
+                    format!(
+                        "Обработано: {} / {} · синхр.: {} · обычных: {} · инструм.: {} · в кэше: {} · не найдено: {}",
+                        lprog.processed,
+                        lprog.total,
+                        lprog.found_synced,
+                        lprog.found_plain,
+                        lprog.found_instrumental,
+                        lprog.skipped_cached,
+                        lprog.failed
+                    ),
+                    11.0,
+                );
+                if lprog.running && !lprog.current_label.is_empty() {
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 16.0), egui::Sense::hover());
+                    crate::ui::player::widgets::trim(
+                        ui.painter(),
+                        rect,
+                        &lprog.current_label,
+                        label_font(10.0),
+                        p.dim,
+                    );
+                }
+            }
+        });
+
         settings_card(ui, p, "ПОИСК И КАРАНТИН ДУБЛЕЙ", None, |ui| {
             label(
                 ui,
@@ -997,6 +1127,10 @@ impl Player {
                         "Cozette (MIT)",
                         include_str!("../../../assets/fonts/Cozette-MIT.txt"),
                     ),
+                    (
+                        "NeoDunggeunmo (OFL)",
+                        include_str!("../../../assets/fonts/NeoDunggeunmo-OFL.txt"),
+                    ),
                 ] {
                     egui::CollapsingHeader::new(name).show(ui, |ui| ui.label(license));
                 }
@@ -1008,6 +1142,7 @@ impl Player {
                     "DotGothic16-Regular.ttf — SIL Open Font License 1.1",
                     "IBMPlexMono-Regular.ttf — SIL Open Font License 1.1",
                     "Silkscreen-Regular.ttf — SIL Open Font License 1.1",
+                    "NeoDunggeunmo.ttf — SIL Open Font License 1.1",
                 ] {
                     label(ui, p, line, 11.0);
                 }

@@ -17,6 +17,7 @@ pub mod dedupe;
 pub mod enricher;
 pub mod enrichment;
 mod loudness;
+pub mod lyrics;
 mod playlist;
 mod tags;
 mod worker;

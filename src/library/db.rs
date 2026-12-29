@@ -117,6 +117,23 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
         ",
         )?;
     }
+    if version < 3 {
+        tx.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS lyrics (
+                path TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                instrumental INTEGER NOT NULL DEFAULT 0,
+                synced_lrc TEXT,
+                plain_text TEXT,
+                romanized_text TEXT,
+                translation_text TEXT,
+                updated_at INTEGER NOT NULL
+            );
+            PRAGMA user_version = 3;
+        ",
+        )?;
+    }
     tx.commit()?;
     Ok(db)
 }
@@ -650,4 +667,88 @@ pub(super) fn next_analysis(
             need_genre,
         });
     Ok(job)
+}
+
+pub(super) fn upsert_lyrics(db: &Connection, rec: &super::lyrics::LyricsRecord) -> Result<()> {
+    db.execute_cached(
+        "
+        INSERT INTO lyrics(path, source, instrumental, synced_lrc, plain_text, romanized_text, translation_text, updated_at)
+        VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        ON CONFLICT(path) DO UPDATE SET
+            source = excluded.source,
+            instrumental = excluded.instrumental,
+            synced_lrc = excluded.synced_lrc,
+            plain_text = excluded.plain_text,
+            romanized_text = excluded.romanized_text,
+            translation_text = excluded.translation_text,
+            updated_at = excluded.updated_at
+        ",
+        params![
+            key(&rec.path)?,
+            rec.source,
+            i64::from(rec.instrumental),
+            rec.synced_lrc,
+            rec.plain_text,
+            rec.romanized_text,
+            rec.translation_text,
+            rec.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+// Used by the upcoming lyrics viewer UI (and lyrics tests).
+#[allow(dead_code)]
+pub(super) fn load_lyrics(db: &Connection, path: &Path) -> Result<Option<super::lyrics::LyricsRecord>> {
+    let record = db
+        .query_row(
+            "
+            SELECT path, source, instrumental, synced_lrc, plain_text, romanized_text, translation_text, updated_at
+            FROM lyrics WHERE path = ?1
+            ",
+            [key(path)?],
+            |row| {
+                Ok(super::lyrics::LyricsRecord {
+                    path: PathBuf::from(row.get::<_, String>(0)?),
+                    source: row.get(1)?,
+                    instrumental: row.get::<_, i64>(2)? != 0,
+                    synced_lrc: row.get(3)?,
+                    plain_text: row.get(4)?,
+                    romanized_text: row.get(5)?,
+                    translation_text: row.get(6)?,
+                    updated_at: row.get(7)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(record)
+}
+
+pub(super) fn cached_lyrics_paths(db: &Connection) -> Result<HashSet<PathBuf>> {
+    let mut stmt = db.prepare("SELECT path FROM lyrics")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn lyrics_stats(db: &Connection) -> Result<super::lyrics::LyricsStats> {
+    let stats = db.query_row(
+        "
+        SELECT
+            COUNT(*),
+            COALESCE(SUM(CASE WHEN synced_lrc IS NOT NULL OR plain_text IS NOT NULL THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN synced_lrc IS NOT NULL AND synced_lrc <> '' THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN instrumental <> 0 THEN 1 ELSE 0 END), 0)
+        FROM lyrics
+        ",
+        [],
+        |row| {
+            Ok(super::lyrics::LyricsStats {
+                total_cached: row.get::<_, i64>(0)?.max(0) as usize,
+                with_text: row.get::<_, i64>(1)?.max(0) as usize,
+                synced: row.get::<_, i64>(2)?.max(0) as usize,
+                instrumental: row.get::<_, i64>(3)?.max(0) as usize,
+            })
+        },
+    )?;
+    Ok(stats)
 }

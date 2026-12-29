@@ -67,6 +67,11 @@ pub struct Player {
     enrich_only_incomplete: bool,
     enrich_embed_tags: bool,
     enrich_discogs_token: String,
+    lyrics_job: Option<library::lyrics::LyricsHandle>,
+    lyrics_progress: library::lyrics::LyricsProgress,
+    lyrics_stats: library::lyrics::LyricsStats,
+    lyrics_only_missing: bool,
+    lyrics_save_lrc: bool,
     dedupe_groups: Option<Vec<library::dedupe::DuplicateGroup>>,
     quarantine_summary: library::dedupe::QuarantineSummary,
     quarantine_loaded: bool,
@@ -138,6 +143,10 @@ impl Player {
 
     fn with_state(state: PlayerState) -> Self {
         let saved_position = state.position;
+        let lyrics_stats = persist::library_path()
+            .ok()
+            .map(|p| library::lyrics::stats(&p))
+            .unwrap_or_default();
         Self {
             state,
             layout: layout::Layout::default(),
@@ -167,6 +176,11 @@ impl Player {
             enrich_only_incomplete: true,
             enrich_embed_tags: true,
             enrich_discogs_token: String::new(),
+            lyrics_job: None,
+            lyrics_progress: library::lyrics::LyricsProgress::default(),
+            lyrics_stats,
+            lyrics_only_missing: true,
+            lyrics_save_lrc: false,
             dedupe_groups: None,
             quarantine_summary: library::dedupe::QuarantineSummary::default(),
             quarantine_loaded: false,

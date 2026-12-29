@@ -116,4 +116,29 @@ mod tests {
             "встроенные строки содержат отсутствующие глифы"
         );
     }
+
+    #[test]
+    fn hangul_glyphs_supported() {
+        let sample = "한국어 사랑 가나다라 안녕 가힣";
+        let ctx = eframe::egui::Context::default();
+        ctx.set_fonts(crate::ui::theme::fonts());
+        let mut missing = Vec::new();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.ctx().fonts_mut(|fonts| {
+                for (name, font) in [
+                    ("mono", eframe::egui::FontId::monospace(12.0)),
+                    ("label", crate::ui::theme::label_font(12.0)),
+                    ("pixel", crate::ui::theme::pixel_font(11.0)),
+                ] {
+                    for ch in sample.chars().filter(|c| !c.is_whitespace()) {
+                        if !fonts.has_glyph(&font, ch) {
+                            missing.push((name, ch));
+                        }
+                    }
+                }
+            });
+        });
+        output.textures_delta.clear();
+        assert!(missing.is_empty(), "отсутствуют глифы хангыля: {missing:?}");
+    }
 }

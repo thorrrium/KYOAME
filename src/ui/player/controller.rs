@@ -725,6 +725,25 @@ impl Player {
                 self.library_command(LibraryCommand::Scan { verify: true });
             }
         }
+        if let Some(handle) = &self.lyrics_job
+            && let Some(progress) = handle.poll()
+        {
+            let finished = !progress.running;
+            let notice = progress.finished_notice.clone();
+            let refresh_stats = finished || progress.processed.is_multiple_of(10);
+            self.lyrics_progress = progress;
+            if refresh_stats
+                && let Ok(db_path) = crate::persist::library_path()
+            {
+                self.lyrics_stats = crate::library::lyrics::stats(&db_path);
+            }
+            if finished {
+                self.lyrics_job = None;
+                if let Some(msg) = notice {
+                    self.notify(msg);
+                }
+            }
+        }
         self.apply_track_gain(self.state.track);
     }
 
