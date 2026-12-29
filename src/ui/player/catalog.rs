@@ -265,6 +265,7 @@ impl Player {
             view.sort = Sort::Order;
             view.descending = false;
         }
+        self.layout.settings = false;
         self.layout.now = false;
         self.layout.side = false;
     }
@@ -281,7 +282,7 @@ impl Player {
         true
     }
 
-    pub(super) fn pick_folder(&mut self) {
+    pub(in crate::ui::player) fn pick_folder(&mut self) {
         let start = dirs::audio_dir()
             .filter(|path| path.is_dir())
             .or_else(dirs::home_dir)
@@ -337,7 +338,8 @@ impl Player {
     }
 
     pub(super) fn catalog_nav(&mut self, ui: &mut Ui, p: Palette, title: &str, page: Page) {
-        let active = !self.layout.now
+        let active = !self.layout.settings
+            && !self.layout.now
             && match (&page, &self.layout.catalog.page) {
                 (Page::Artists, Page::Artist(_) | Page::Album(_, Some(_)))
                 | (Page::Albums, Page::Album(_, None))

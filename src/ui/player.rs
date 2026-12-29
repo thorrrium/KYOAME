@@ -20,6 +20,7 @@ mod eq;
 mod layout;
 mod optics_settings;
 mod queue_edit;
+mod settings_page;
 mod track_info;
 mod viz;
 #[cfg(windows)]

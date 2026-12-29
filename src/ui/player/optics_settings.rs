@@ -9,35 +9,16 @@ use crate::{
 
 use super::{
     Player,
-    layout::{reset_button, settings_section},
+    settings_page::settings_card,
     widgets::{label, segmented, toggle_switch},
 };
 
 impl Player {
-    pub(super) fn optics_settings(&mut self, ui: &mut Ui, p: Palette) {
+    pub(super) fn ambient_settings_card(&mut self, ui: &mut Ui, p: Palette) {
         let optics = &mut self.state.optics;
-        let appearance = &mut self.state.appearance;
-        let previous_spectrum = optics.spectrum();
         let defaults = Optics::default();
-        settings_section(ui, p, "АКТИВНЫЙ ФОН", true, |ui| {
-            if reset_button(ui, p) {
-                *optics = Optics {
-                    ambient_mode: defaults.ambient_mode,
-                    ambient_color: defaults.ambient_color,
-                    ambient_opacity: defaults.ambient_opacity,
-                    ambient_contrast: defaults.ambient_contrast,
-                    ambient_weight: defaults.ambient_weight,
-                    ambient_density: defaults.ambient_density,
-                    ambient_speed: defaults.ambient_speed,
-                    glyph_drift: defaults.glyph_drift,
-                    grid: defaults.grid,
-                    grid_pitch: defaults.grid_pitch,
-                    grid_alpha: defaults.grid_alpha,
-                    rain_set: defaults.rain_set,
-                    ..*optics
-                };
-                self.dirty = true;
-            }
+        let mut reset = false;
+        settings_card(ui, p, "АКТИВНЫЙ ФОН", Some(&mut reset), |ui| {
             label(ui, p, "Режим фона", 11.0);
             self.dirty |= segmented(
                 ui,
@@ -152,21 +133,31 @@ impl Player {
                     }
                 });
         });
-        settings_section(ui, p, "ЭЛТ, ШУМ И НОСИТЕЛЬ", true, |ui| {
-            if reset_button(ui, p) {
-                *optics = Optics {
-                    glow: defaults.glow,
-                    glitch: defaults.glitch,
-                    scan: defaults.scan,
-                    noise_mode: defaults.noise_mode,
-                    noise_intensity: defaults.noise_intensity,
-                    vignette: defaults.vignette,
-                    rays: defaults.rays,
-                    creases: defaults.creases,
-                    ..*optics
-                };
-                self.dirty = true;
-            }
+        if reset {
+            *optics = Optics {
+                ambient_mode: defaults.ambient_mode,
+                ambient_color: defaults.ambient_color,
+                ambient_opacity: defaults.ambient_opacity,
+                ambient_contrast: defaults.ambient_contrast,
+                ambient_weight: defaults.ambient_weight,
+                ambient_density: defaults.ambient_density,
+                ambient_speed: defaults.ambient_speed,
+                glyph_drift: defaults.glyph_drift,
+                grid: defaults.grid,
+                grid_pitch: defaults.grid_pitch,
+                grid_alpha: defaults.grid_alpha,
+                rain_set: defaults.rain_set,
+                ..*optics
+            };
+            self.dirty = true;
+        }
+    }
+
+    pub(super) fn crt_media_settings_card(&mut self, ui: &mut Ui, p: Palette) {
+        let optics = &mut self.state.optics;
+        let defaults = Optics::default();
+        let mut reset = false;
+        settings_card(ui, p, "ЭЛТ, ШУМ И НОСИТЕЛЬ", Some(&mut reset), |ui| {
             label(ui, p, "Шум носителя", 11.0);
             let prev_noise = optics.noise_mode;
             if segmented(
@@ -211,21 +202,29 @@ impl Player {
                 self.dirty |= fader(ui, p, "СКАН-ЛИНИИ", &mut optics.scan, 0.0..=2.0, "", 0.05);
             });
         });
-        settings_section(ui, p, "ВИЗУАЛИЗАТОР", false, |ui| {
-            if reset_button(ui, p) {
-                *optics = Optics {
-                    bands: defaults.bands,
-                    fps: defaults.fps,
-                    gravity: defaults.gravity,
-                    smoothing_ms: defaults.smoothing_ms,
-                    spread: defaults.spread,
-                    sensitivity: defaults.sensitivity,
-                    depth: defaults.depth,
-                    ..*optics
-                };
-                self.dirty = true;
-                appearance.glyphs = Default::default();
-            }
+        if reset {
+            *optics = Optics {
+                glow: defaults.glow,
+                glitch: defaults.glitch,
+                scan: defaults.scan,
+                noise_mode: defaults.noise_mode,
+                noise_intensity: defaults.noise_intensity,
+                vignette: defaults.vignette,
+                rays: defaults.rays,
+                creases: defaults.creases,
+                ..*optics
+            };
+            self.dirty = true;
+        }
+    }
+
+    pub(super) fn visualizer_settings_card(&mut self, ui: &mut Ui, p: Palette) {
+        let optics = &mut self.state.optics;
+        let appearance = &mut self.state.appearance;
+        let previous_spectrum = optics.spectrum();
+        let defaults = Optics::default();
+        let mut reset = false;
+        settings_card(ui, p, "ВИЗУАЛИЗАТОР СПЕКТРА", Some(&mut reset), |ui| {
             self.dirty |= font_choice(
                 ui,
                 "spectrum-font",
@@ -246,8 +245,8 @@ impl Player {
                         .suffix("%"),
                 )
                 .changed();
-            let width = ui.ctx().content_rect().right() - ui.cursor().left();
-            let columns = (width / 126.0).floor().clamp(1.0, 3.0) as usize;
+            let width = ui.available_width();
+            let columns = (width / 124.0).floor().clamp(1.0, 4.0) as usize;
             egui::Grid::new("spectrum-faders").show(ui, |ui| {
                 let mut column = 0;
                 let mut next_column = |ui: &mut Ui| {
@@ -305,12 +304,33 @@ impl Player {
                 ui.end_row();
             });
         });
-        settings_section(ui, p, "ОБЛОЖКИ И ФОКУС", false, |ui| {
-            if reset_button(ui, p) {
-                appearance.cover = Default::default();
-                appearance.fog = Appearance::default().fog;
-                self.dirty = true;
-            }
+        if reset {
+            *optics = Optics {
+                bands: defaults.bands,
+                fps: defaults.fps,
+                gravity: defaults.gravity,
+                smoothing_ms: defaults.smoothing_ms,
+                spread: defaults.spread,
+                sensitivity: defaults.sensitivity,
+                depth: defaults.depth,
+                ..*optics
+            };
+            self.dirty = true;
+            appearance.glyphs = Default::default();
+        }
+        let spectrum = optics.spectrum();
+        if spectrum != previous_spectrum
+            && let Some(engine) = &self.engine
+        {
+            engine.configure_spectrum(spectrum);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    pub(super) fn covers_focus_settings_card(&mut self, ui: &mut Ui, p: Palette) {
+        let appearance = &mut self.state.appearance;
+        let mut reset = false;
+        settings_card(ui, p, "ОБЛОЖКИ И ФОКУС", Some(&mut reset), |ui| {
             self.dirty |= toggle_switch(ui, p, "Дизеринг фото", &mut appearance.cover.enabled);
             ui.add_enabled_ui(appearance.cover.enabled, |ui| {
                 self.dirty |= toggle_switch(
@@ -354,12 +374,10 @@ impl Player {
                 )
                 .changed();
         });
-        let spectrum = optics.spectrum();
-        if spectrum != previous_spectrum
-            && let Some(engine) = &self.engine
-        {
-            engine.configure_spectrum(spectrum);
-            ui.ctx().request_repaint();
+        if reset {
+            appearance.cover = Default::default();
+            appearance.fog = Appearance::default().fog;
+            self.dirty = true;
         }
     }
 }

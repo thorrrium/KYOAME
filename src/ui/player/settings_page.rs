@@ -1,0 +1,836 @@
+use eframe::egui::{self, Align, Align2, RichText, Sense, Stroke, Ui, vec2};
+
+use crate::{
+    library::{Command as LibraryCommand, is_playlist},
+    persist::{BackgroundSpectrum, DepthLevel, FontChoice, LibraryRain, Panels},
+    ui::theme::{self, PALETTES, Palette, label_font, mono_font, pixel_font},
+};
+
+use super::{
+    Player,
+    layout::{entered_path, horizontal_line},
+    optics_settings::font_choice,
+    widgets::{Icon, border, button, icon_button, label, paint_chamfered_row, segmented, toggle_switch},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) enum SettingsTab {
+    #[default]
+    Appearance,
+    Effects,
+    Audio,
+    Library,
+    System,
+}
+
+impl SettingsTab {
+    pub(super) const ALL: [Self; 5] = [
+        Self::Appearance,
+        Self::Effects,
+        Self::Audio,
+        Self::Library,
+        Self::System,
+    ];
+
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Appearance => "Темы и вид",
+            Self::Effects => "Фон и эффекты",
+            Self::Audio => "Звук и спектр",
+            Self::Library => "Библиотека",
+            Self::System => "Система",
+        }
+    }
+
+    pub(super) fn subtitle(self) -> &'static str {
+        match self {
+            Self::Appearance => "20 тем · шрифт · масштаб",
+            Self::Effects => "10 фонов · шум · обложки",
+            Self::Audio => "вывод · громкость · CAVA",
+            Self::Library => "папки · скан · M3U",
+            Self::System => "клавиши · модули · инфо",
+        }
+    }
+}
+
+pub(super) fn settings_card(
+    ui: &mut Ui,
+    p: Palette,
+    title: &str,
+    reset: Option<&mut bool>,
+    contents: impl FnOnce(&mut Ui),
+) {
+    let fill = p.pan.gamma_multiply(if p.is_light { 0.92 } else { 0.80 });
+    egui::Frame::NONE
+        .fill(fill)
+        .stroke(Stroke::new(1.0, p.line))
+        .inner_margin(egui::Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).font(label_font(13.0)).color(p.hi));
+                if let Some(flag) = reset {
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if button(ui, p, "По умолчанию", false).clicked() {
+                            *flag = true;
+                        }
+                    });
+                }
+            });
+            ui.add_space(6.0);
+            horizontal_line(ui, ui.cursor().top(), p);
+            ui.add_space(8.0);
+            contents(ui);
+        });
+    ui.add_space(10.0);
+}
+
+impl Player {
+    pub(super) fn settings_page(&mut self, ui: &mut Ui, p: Palette) {
+        let tab = self.layout.settings_tab;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("НАСТРОЙКИ")
+                        .font(label_font(18.0))
+                        .color(p.hi),
+                );
+                label(
+                    ui,
+                    p,
+                    format!("KYŌAME · ARISETSU · {}", tab.subtitle()),
+                    11.0,
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if button(ui, p, "Закрыть · Esc", false)
+                    .on_hover_text("Вернуться к плееру")
+                    .clicked()
+                {
+                    self.layout.settings = false;
+                }
+                if icon_button(
+                    ui,
+                    p,
+                    Icon::Close,
+                    "Закрыть настройки",
+                    vec2(28.0, 28.0),
+                    false,
+                )
+                .clicked()
+                {
+                    self.layout.settings = false;
+                }
+                egui::Frame::NONE
+                    .fill(p.bg.gamma_multiply(0.85))
+                    .stroke(Stroke::new(1.0, p.line))
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("{} {} · {}", p.glyph, p.family, p.variant))
+                                .font(label_font(11.0))
+                                .color(p.acc),
+                        );
+                    });
+            });
+        });
+        ui.add_space(8.0);
+        horizontal_line(ui, ui.cursor().top(), p);
+        ui.add_space(10.0);
+
+        let avail_w = ui.available_width();
+        let avail_h = ui.available_height();
+        if avail_w >= 680.0 {
+            let rail_w = (196.0 * theme::font_scale().clamp(1.0, 1.25)).round();
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.allocate_ui_with_layout(
+                    vec2(rail_w, avail_h),
+                    egui::Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(rail_w);
+                        for candidate in SettingsTab::ALL {
+                            if settings_nav_item(ui, p, candidate, tab == candidate) {
+                                self.layout.settings_tab = candidate;
+                            }
+                            ui.add_space(4.0);
+                        }
+                    },
+                );
+                let (sep, _) = ui.allocate_exact_size(vec2(14.0, avail_h), Sense::hover());
+                ui.painter()
+                    .vline(sep.center().x, sep.y_range(), Stroke::new(1.0, p.line));
+                let content_w = (avail_w - rail_w - 14.0).max(120.0);
+                ui.allocate_ui_with_layout(
+                    vec2(content_w, avail_h),
+                    egui::Layout::top_down(Align::Min),
+                    |ui| {
+                        self.settings_tab_scroll(ui, p, content_w);
+                    },
+                );
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                for candidate in SettingsTab::ALL {
+                    if button(ui, p, candidate.title(), tab == candidate).clicked() {
+                        self.layout.settings_tab = candidate;
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            horizontal_line(ui, ui.cursor().top(), p);
+            ui.add_space(8.0);
+            let content_w = ui.available_width();
+            self.settings_tab_scroll(ui, p, content_w);
+        }
+    }
+
+    fn settings_tab_scroll(&mut self, ui: &mut Ui, p: Palette, content_w: f32) {
+        let tab = self.layout.settings_tab;
+        egui::ScrollArea::vertical()
+            .id_salt(("settings-scroll", tab))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let inner_w = content_w.clamp(120.0, 860.0);
+                ui.set_max_width(inner_w);
+                ui.set_width(inner_w);
+                match tab {
+                    SettingsTab::Appearance => self.settings_appearance_tab(ui, p),
+                    SettingsTab::Effects => self.settings_effects_tab(ui, p),
+                    SettingsTab::Audio => self.settings_audio_tab(ui, p),
+                    SettingsTab::Library => self.settings_library_tab(ui, p),
+                    SettingsTab::System => self.settings_system_tab(ui, p),
+                }
+                ui.add_space(12.0);
+            });
+    }
+
+    fn settings_appearance_tab(&mut self, ui: &mut Ui, p: Palette) {
+        let ctx = ui.ctx().clone();
+        settings_card(ui, p, "ПАЛИТРЫ И ТЕМЫ · ARISETSU", None, |ui| {
+            let mut polarity = self.state.palette % 2;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                if segmented(
+                    ui,
+                    p,
+                    &[("Тёмная · ЭЛТ", 0usize), ("Светлая · Бумага", 1usize)],
+                    &mut polarity,
+                ) {
+                    let pair = self.state.palette / 2;
+                    self.set_palette(pair * 2 + polarity);
+                }
+                label(
+                    ui,
+                    p,
+                    "Клавиши 1–9, 0 — выбор пары · − / = / [ — свет / тьма",
+                    10.0,
+                );
+            });
+            ui.add_space(10.0);
+            let light = self.state.palette % 2;
+            let gap = 8.0;
+            let avail = ui.available_width();
+            let cols = (avail / 172.0).floor().clamp(1.0, 5.0) as usize;
+            let card_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(110.0);
+            let card_h = (82.0 * theme::font_scale().clamp(1.0, 1.25)).round();
+            let pair_count = PALETTES.len() / 2;
+            for row in (0..pair_count).step_by(cols) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for pair in row..(row + cols).min(pair_count) {
+                        let index = pair * 2 + light;
+                        if theme_card(
+                            ui,
+                            p,
+                            pair,
+                            index,
+                            self.state.palette == index,
+                            vec2(card_w, card_h),
+                        ) {
+                            self.set_palette(index);
+                        }
+                    }
+                });
+                ui.add_space(gap);
+            }
+        });
+
+        let mut reset_ui = false;
+        settings_card(ui, p, "ТИПОГРАФИКА И ИНТЕРФЕЙС", Some(&mut reset_ui), |ui| {
+            self.dirty |= font_choice(
+                ui,
+                "interface-font",
+                "Шрифт интерфейса",
+                &mut self.state.appearance.interface_font,
+            );
+            ui.add_space(4.0);
+            label(ui, p, "Размер шрифта", 12.0);
+            let prev_scale = self.state.appearance.font_scale;
+            self.dirty |= segmented(
+                ui,
+                p,
+                &[
+                    ("85%", 85),
+                    ("100%", 100),
+                    ("115%", 115),
+                    ("130%", 130),
+                    ("150%", 150),
+                ],
+                &mut self.state.appearance.font_scale,
+            );
+            self.dirty |= ui
+                .add(
+                    egui::Slider::new(&mut self.state.appearance.font_scale, 80..=150)
+                        .step_by(5.0)
+                        .suffix("%"),
+                )
+                .changed();
+            if self.state.appearance.font_scale != prev_scale {
+                ctx.request_repaint();
+            }
+            ui.add_space(6.0);
+            label(ui, p, "Масштаб интерфейса", 12.0);
+            ui.horizontal(|ui| {
+                for (text, scale) in [("1×", Some(1)), ("2×", Some(2)), ("АВТО", None)] {
+                    if button(ui, p, text, self.state.scale == scale).clicked() {
+                        self.state.scale = scale;
+                        self.dirty = true;
+                        ctx.request_repaint();
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            label(ui, p, "Глубина и объём панелей", 12.0);
+            self.dirty |= segmented(
+                ui,
+                p,
+                &[
+                    ("Плоско", DepthLevel::Flat),
+                    ("Средне", DepthLevel::Medium),
+                    ("Скульптура", DepthLevel::Deep),
+                ],
+                &mut self.state.appearance.depth,
+            );
+            #[cfg(windows)]
+            {
+                ui.add_space(4.0);
+                self.dirty |= toggle_switch(
+                    ui,
+                    p,
+                    "Виджет у панели задач",
+                    &mut self.state.appearance.taskbar_widget,
+                );
+            }
+            ui.add_space(6.0);
+            label(ui, p, "Фон-эквалайзер", 12.0);
+            let current = self.state.background_spectrum;
+            let modes = [
+                ("Только «Сейчас звучит»", BackgroundSpectrum::NowPlaying),
+                ("Везде", BackgroundSpectrum::Everywhere),
+                ("Выкл", BackgroundSpectrum::Off),
+            ];
+            let current_label = match current {
+                BackgroundSpectrum::NowPlaying => modes[0].0,
+                BackgroundSpectrum::Everywhere => modes[1].0,
+                BackgroundSpectrum::Off => modes[2].0,
+            };
+            egui::ComboBox::from_id_salt("background-spectrum")
+                .selected_text(current_label)
+                .show_ui(ui, |ui| {
+                    for (title, mode) in modes {
+                        ui.selectable_value(&mut self.state.background_spectrum, mode, title);
+                    }
+                });
+            self.dirty |= current != self.state.background_spectrum;
+            ui.add_space(6.0);
+            label(ui, p, "Фон в библиотеке", 12.0);
+            self.dirty |= segmented(
+                ui,
+                p,
+                &[
+                    ("Спокойный", LibraryRain::Quiet),
+                    ("Полный", LibraryRain::Full),
+                    ("Выкл", LibraryRain::Off),
+                ],
+                &mut self.state.library_rain,
+            );
+            ui.add_space(6.0);
+            if button(ui, p, "Сбросить размеры панелей", false).clicked() {
+                self.state.panels = Panels::default();
+                self.dirty = true;
+            }
+        });
+        if reset_ui {
+            self.state.scale = None;
+            self.state.background_spectrum = BackgroundSpectrum::default();
+            self.state.library_rain = LibraryRain::default();
+            self.state.panels = Panels::default();
+            self.state.appearance.interface_font = FontChoice::default();
+            self.state.appearance.font_scale = 100;
+            self.state.appearance.depth = DepthLevel::default();
+            self.state.appearance.taskbar_widget = false;
+            self.state.appearance.widget_position = None;
+            self.dirty = true;
+            ctx.request_repaint();
+        }
+    }
+
+    fn settings_effects_tab(&mut self, ui: &mut Ui, p: Palette) {
+        self.ambient_settings_card(ui, p);
+        self.crt_media_settings_card(ui, p);
+        self.covers_focus_settings_card(ui, p);
+    }
+
+    fn settings_audio_tab(&mut self, ui: &mut Ui, p: Palette) {
+        let mut reset_audio = false;
+        settings_card(ui, p, "ЗВУК И ВЫВОД", Some(&mut reset_audio), |ui| {
+            label(ui, p, "Устройство вывода", 12.0);
+            self.output_picker(ui);
+            ui.add_space(6.0);
+            self.dirty |= toggle_switch(
+                ui,
+                p,
+                "Выравнивать громкость",
+                &mut self.state.normalize_volume,
+            );
+            ui.add_space(4.0);
+            ui.add_enabled_ui(self.state.normalize_volume, |ui| {
+                self.dirty |= ui
+                    .add(
+                        egui::Slider::new(&mut self.state.normalize_preamp, -6.0..=6.0)
+                            .step_by(0.5)
+                            .suffix(" дБ")
+                            .text("Предусиление"),
+                    )
+                    .changed();
+            });
+            ui.add_space(8.0);
+            if button(ui, p, "Открыть эквалайзер (EQ)", self.layout.eq_open).clicked() {
+                self.layout.eq_open = !self.layout.eq_open;
+            }
+        });
+        if reset_audio {
+            self.state.normalize_volume = false;
+            self.state.normalize_preamp = 0.0;
+            if self.state.device.is_some()
+                && (self.engine.is_none()
+                    || self.send(pslsvt_snd::audio::PlayerCommand::SetOutputDevice(None)))
+            {
+                self.state.device = None;
+            }
+            self.dirty = true;
+        }
+        self.visualizer_settings_card(ui, p);
+    }
+
+    fn settings_library_tab(&mut self, ui: &mut Ui, p: Palette) {
+        let mut reset_inputs = false;
+        settings_card(ui, p, "ПАПКИ И СКАНИРОВАНИЕ", Some(&mut reset_inputs), |ui| {
+            let mut remove = None;
+            for path in &self.catalog.folders {
+                ui.horizontal_wrapped(|ui| {
+                    if button(ui, p, "Убрать", false)
+                        .on_hover_text("Убрать из библиотеки")
+                        .clicked()
+                    {
+                        remove = Some(path.clone());
+                    }
+                    label(ui, p, path.display().to_string(), 11.0);
+                });
+            }
+            if let Some(path) = remove {
+                self.library_command(LibraryCommand::RemoveFolder(path));
+            }
+            ui.add_space(4.0);
+            let input_w = ui.available_width().min(480.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.layout.folder_input)
+                        .id(egui::Id::unique("library-folder-path"))
+                        .desired_width(input_w.min(340.0))
+                        .hint_text("Путь к папке с музыкой"),
+                );
+                if button(ui, p, "+ ПАПКА", false).clicked() {
+                    if let Some(path) = entered_path(&self.layout.folder_input) {
+                        if self.library_command(LibraryCommand::AddFolder(path)) {
+                            self.layout.folder_input.clear();
+                        }
+                    } else {
+                        self.pick_folder();
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if button(ui, p, "Пересканировать", false).clicked() {
+                    self.library_command(LibraryCommand::Scan { verify: false });
+                }
+                if button(ui, p, "Проверить библиотеку", false).clicked() {
+                    self.library_command(LibraryCommand::Scan { verify: true });
+                }
+            });
+            ui.add_space(4.0);
+            let issues = self.catalog.tracks.iter().filter(|track| {
+                track.missing || track.tag_error.is_some() || track.analysis_error.is_some()
+            });
+            let problems = issues.clone().count();
+            let covers = self
+                .catalog
+                .tracks
+                .iter()
+                .filter(|track| track.embedded)
+                .count();
+            label(
+                ui,
+                p,
+                format!(
+                    "Треков: {} · обложек: {covers} · проблем: {problems}",
+                    self.catalog.tracks.len()
+                ),
+                11.0,
+            );
+            if problems > 0 {
+                egui::CollapsingHeader::new("ФАЙЛЫ С ПРОБЛЕМАМИ").show(ui, |ui| {
+                    for track in issues.take(100) {
+                        let error = if track.missing {
+                            "файл пропал"
+                        } else {
+                            track
+                                .tag_error
+                                .as_deref()
+                                .or(track.analysis_error.as_deref())
+                                .unwrap_or_default()
+                        };
+                        label(ui, p, format!("{} · {error}", track.path.display()), 11.0);
+                    }
+                    if problems > 100 {
+                        label(ui, p, format!("Первые 100 из {problems}"), 11.0);
+                    }
+                });
+            }
+        });
+        if reset_inputs {
+            self.layout.folder_input.clear();
+            self.layout.playlist_input.clear();
+        }
+
+        settings_card(ui, p, "ПЛЕЙЛИСТЫ M3U / M3U8", None, |ui| {
+            let input_w = ui.available_width().min(420.0);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.layout.playlist_input)
+                    .id(egui::Id::unique("library-playlist-path"))
+                    .desired_width(input_w)
+                    .hint_text("Путь к файлу M3U или M3U8"),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let Some(path) =
+                    entered_path(&self.layout.playlist_input).filter(|path| is_playlist(path))
+                else {
+                    ui.add_enabled_ui(false, |ui| {
+                        button(ui, p, "Импорт", false);
+                        button(ui, p, "Экспорт очереди", false);
+                    });
+                    return;
+                };
+                if button(ui, p, "Импорт", false).clicked() {
+                    self.library_command(LibraryCommand::ImportPlaylist(path.clone()));
+                }
+                if !self.state.queue.is_empty() && button(ui, p, "Экспорт очереди", false).clicked()
+                {
+                    self.library_command(LibraryCommand::ExportPlaylist(path, self.queue_paths()));
+                }
+            });
+        });
+
+        settings_card(ui, p, "ИНСТРУМЕНТЫ КОЛЛЕКЦИИ", None, |ui| {
+            label(
+                ui,
+                p,
+                "Офлайн-обогащение тегов и обложек (enrich-metadata.py) и безопасный карантин дублей (dedupe-musiclist.py) сейчас лежат в tools/library/.",
+                11.0,
+            );
+            ui.add_space(4.0);
+            label(
+                ui,
+                p,
+                "Встроенный запуск этих инструментов прямо из этого раздела появится на Этапе 5.",
+                11.0,
+            );
+        });
+    }
+
+    fn settings_system_tab(&mut self, ui: &mut Ui, p: Palette) {
+        settings_card(ui, p, "О ПЛЕЕРЕ · KYŌAME", None, |ui| {
+            ui.label(
+                RichText::new(format!("KYŌAME · 響雨 / 狂雨 · キョウアメ · v{}", env!("CARGO_PKG_VERSION")))
+                    .font(mono_font(12.0))
+                    .color(p.hi),
+            );
+            ui.add_space(4.0);
+            label(
+                ui,
+                p,
+                "Дизайн-идентичность: ARISETSU · нативный аудиоплеер без браузерного движка.",
+                11.0,
+            );
+            ui.add_space(8.0);
+            for (stage, status) in [
+                ("Этап 1 · Чистка репозитория и папок", "готово"),
+                ("Этап 2 · Полноценные настройки и темы", "готово"),
+                ("Этап 3 · Базовая страница «Главная»", "далее"),
+                ("Этап 4 · Локальная «Моя волна»", "в плане"),
+                ("Этап 5 · Встроенные теги и дубли", "в плане"),
+                ("Этап 6 · «Эфир» (интернет-радио)", "в плане"),
+                ("Этап 7 · Navidrome / Jellyfin", "в плане"),
+            ] {
+                ui.horizontal(|ui| {
+                    let is_done = status == "готово";
+                    ui.label(
+                        RichText::new(status)
+                            .font(pixel_font(9.0))
+                            .color(if is_done { p.acc } else { p.dim }),
+                    );
+                    label(ui, p, stage, 11.0);
+                });
+            }
+        });
+
+        settings_card(ui, p, "ГОРЯЧИЕ КЛАВИШИ", None, |ui| {
+            egui::Grid::new("shortcuts-grid")
+                .num_columns(2)
+                .spacing([22.0, 5.0])
+                .show(ui, |ui| {
+                    for (keys, desc) in [
+                        ("Space", "Пауза / воспроизведение"),
+                        ("Left / Right", "Перемотка −5 / +5 сек"),
+                        ("Shift + Left / Right", "Предыдущий / следующий трек"),
+                        ("Up / Down", "Громкость +5% / −5%"),
+                        ("M", "Выключить / вернуть звук"),
+                        ("L", "В избранное"),
+                        ("N", "Открыть / закрыть «Сейчас звучит»"),
+                        ("F11", "Режим фокуса"),
+                        ("Ctrl + F или /", "Поиск по библиотеке"),
+                        ("Enter", "Запустить выбранный трек"),
+                        ("1–9, 0", "Выбор пары тем ARISETSU"),
+                        ("− / = / [", "Переключить тёмную / светлую тему"),
+                        ("Esc", "Закрыть настройки / окно / поиск"),
+                    ] {
+                        ui.label(RichText::new(keys).font(mono_font(11.0)).color(p.acc));
+                        label(ui, p, desc, 11.0);
+                        ui.end_row();
+                    }
+                });
+        });
+
+        settings_card(ui, p, "ЛИЦЕНЗИИ ШРИФТОВ", None, |ui| {
+            #[cfg(feature = "portable")]
+            {
+                for (name, license) in [
+                    (
+                        "DotGothic16 (OFL)",
+                        include_str!("../../../assets/fonts/DotGothic16-OFL.txt"),
+                    ),
+                    (
+                        "IBM Plex Mono (OFL)",
+                        include_str!("../../../assets/fonts/IBMPlexMono-OFL.txt"),
+                    ),
+                    (
+                        "Silkscreen (OFL)",
+                        include_str!("../../../assets/fonts/Silkscreen-OFL.txt"),
+                    ),
+                    (
+                        "Cozette (MIT)",
+                        include_str!("../../../assets/fonts/Cozette-MIT.txt"),
+                    ),
+                ] {
+                    egui::CollapsingHeader::new(name).show(ui, |ui| ui.label(license));
+                }
+            }
+            #[cfg(not(feature = "portable"))]
+            {
+                for line in [
+                    "CozetteVector.ttf — MIT License",
+                    "DotGothic16-Regular.ttf — SIL Open Font License 1.1",
+                    "IBMPlexMono-Regular.ttf — SIL Open Font License 1.1",
+                    "Silkscreen-Regular.ttf — SIL Open Font License 1.1",
+                ] {
+                    label(ui, p, line, 11.0);
+                }
+            }
+        });
+    }
+}
+
+fn settings_nav_item(ui: &mut Ui, p: Palette, tab: SettingsTab, active: bool) -> bool {
+    let h = (46.0 * theme::font_scale().clamp(1.0, 1.25)).round();
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+    if response.hovered() || active {
+        paint_chamfered_row(
+            ui.painter(),
+            rect,
+            if active {
+                p.acc
+            } else {
+                p.pan.lerp_to_gamma(p.acc, 0.16)
+            },
+            if active { p.hi } else { p.acc },
+        );
+    }
+    ui.painter().text(
+        rect.min + vec2(10.0, 6.0),
+        Align2::LEFT_TOP,
+        tab.title(),
+        mono_font(12.0),
+        if active { p.acc_ink } else { p.hi },
+    );
+    ui.painter().text(
+        rect.min + vec2(10.0, 26.0),
+        Align2::LEFT_TOP,
+        tab.subtitle(),
+        label_font(10.0),
+        if active {
+            p.acc_ink.gamma_multiply(0.84)
+        } else {
+            p.dim
+        },
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tab.title()));
+    response.clicked()
+}
+
+fn theme_card(
+    ui: &mut Ui,
+    host_p: Palette,
+    pair: usize,
+    index: usize,
+    active: bool,
+    size: egui::Vec2,
+) -> bool {
+    let pal = PALETTES[index];
+    let twin = PALETTES[index ^ 1];
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let tooltip = format!("{} · {} ({} / 10)", pal.family, pal.variant, pair + 1);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tooltip));
+    let painter = ui.painter();
+
+    painter.rect_filled(rect, 0, pal.pan);
+    // Top 5px color bar split across bg, acc, ac2, lcd_fg.
+    let bar_h = 5.0;
+    let bar_w = rect.width() / 4.0;
+    for (i, color) in [pal.bg, pal.acc, pal.ac2, pal.lcd_fg].into_iter().enumerate() {
+        let x0 = rect.left() + bar_w * i as f32;
+        let x1 = if i == 3 { rect.right() } else { x0 + bar_w };
+        painter.rect_filled(
+            egui::Rect::from_min_max(egui::pos2(x0, rect.top()), egui::pos2(x1, rect.top() + bar_h)),
+            0,
+            color,
+        );
+    }
+
+    let pad = 8.0;
+    let badge_s = (34.0 * theme::font_scale().clamp(1.0, 1.2)).round();
+    let badge = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + pad, rect.top() + bar_h + pad),
+        vec2(badge_s, badge_s),
+    );
+    painter.rect_filled(badge, 0, pal.bg);
+    border(painter, badge, pal.line);
+    painter.text(
+        badge.center(),
+        Align2::CENTER_CENTER,
+        pal.glyph,
+        label_font(16.0),
+        pal.acc,
+    );
+
+    let text_x = badge.right() + 8.0;
+    painter.text(
+        egui::pos2(text_x, rect.top() + bar_h + 7.0),
+        Align2::LEFT_TOP,
+        pal.family,
+        mono_font(11.0),
+        pal.hi,
+    );
+    painter.text(
+        egui::pos2(text_x, rect.top() + bar_h + 24.0),
+        Align2::LEFT_TOP,
+        pal.variant,
+        label_font(10.0),
+        pal.dim,
+    );
+
+    let status_text = if active {
+        "АКТИВНА".to_owned()
+    } else {
+        format!("{} / 10", pair + 1)
+    };
+    painter.text(
+        egui::pos2(rect.left() + pad, rect.bottom() - 6.0),
+        Align2::LEFT_BOTTOM,
+        status_text,
+        pixel_font(9.0),
+        if active { pal.acc } else { pal.dim },
+    );
+
+    // Small twin polarity preview square in the bottom-right corner.
+    let twin_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.right() - pad - 12.0, rect.bottom() - 6.0 - 12.0),
+        egui::pos2(rect.right() - pad, rect.bottom() - 6.0),
+    );
+    let (tw_bg, tw_acc) = twin_rect.split_left_right_at_x(twin_rect.center().x);
+    painter.rect_filled(tw_bg, 0, twin.bg);
+    painter.rect_filled(tw_acc, 0, twin.acc);
+    border(painter, twin_rect, if active { pal.hi } else { pal.line });
+
+    let (stroke_w, stroke_c) = if active {
+        (2.0, pal.acc)
+    } else if response.hovered() {
+        (1.5, host_p.hi)
+    } else {
+        (1.0, pal.line)
+    };
+    painter.rect_stroke(rect, 0, Stroke::new(stroke_w, stroke_c), egui::StrokeKind::Inside);
+
+    response.on_hover_text(tooltip).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_page_renders_all_tabs_in_dark_and_light_modes() {
+        let mut player = Player::with_state(crate::persist::PlayerState::default());
+        player.layout.settings = true;
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        for palette_idx in [0usize, 1usize] {
+            player.state.palette = palette_idx;
+            let p = PALETTES[palette_idx];
+            theme::apply(&ctx, p, 100);
+            for tab in SettingsTab::ALL {
+                player.layout.settings_tab = tab;
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1024.0, 680.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            player.settings_page(ui, p);
+                        });
+                    },
+                );
+                output.textures_delta.clear();
+            }
+        }
+        assert_eq!(PALETTES.len(), 20);
+    }
+}
