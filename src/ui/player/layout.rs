@@ -37,7 +37,7 @@ fn bar_height() -> f32 {
 const SEARCH: &str = "library-search";
 
 #[path = "catalog.rs"]
-mod catalog;
+pub(super) mod catalog;
 
 #[derive(PartialEq)]
 struct SettingsSnapshot {
@@ -53,26 +53,28 @@ struct SettingsSnapshot {
 #[derive(Default)]
 pub(super) struct Layout {
     pub(super) track_info: TrackInfo,
-    clock: Clock,
+    pub(super) clock: Clock,
     pub(super) now: bool,
     pub(super) focus: bool,
     pub(super) applied_font: crate::persist::FontChoice,
-    applied_theme: Option<(usize, bool, u8)>,
-    ambient: super::ambient::AmbientField,
-    scene_color: Option<egui::Color32>,
+    pub(super) applied_theme: Option<(usize, bool, u8)>,
+    pub(super) ambient: super::ambient::AmbientField,
+    pub(super) scene_color: Option<egui::Color32>,
     pub(super) eq_open: bool,
     side: bool,
     queue: bool,
     pub(super) settings: bool,
     pub(super) settings_tab: super::settings_page::SettingsTab,
     search: String,
-    catalog: catalog::CatalogUi,
+    pub(super) catalog: catalog::CatalogUi,
+    pub(super) home_cache: super::home_page::HomeCache,
+    pub(super) wave_seed: super::home_page::WaveSeed,
     mute_restore: Option<f32>,
     volume_osd_until: Option<Instant>,
     pub(super) folder_input: String,
     pub(super) playlist_input: String,
     cover_texture: Option<(String, usize, egui::TextureHandle)>,
-    embedded_cover: catalog::EmbeddedCover,
+    pub(super) embedded_cover: catalog::EmbeddedCover,
     last_title: String,
     title_since: Option<Instant>,
     applied_scale: Option<f32>,
@@ -305,6 +307,8 @@ impl Player {
                     self.settings_page(ui, p);
                 } else if self.layout.now {
                     self.now_page(ui, p);
+                } else if self.layout.catalog.is_home() {
+                    self.home_page(ui, p);
                 } else {
                     self.library(ui, p);
                 }
@@ -417,10 +421,10 @@ impl Player {
                     });
                 } else if self.layout.settings {
                     self.layout.settings = false;
-                } else if self.layout.focus {
-                    self.layout.focus = false;
                 } else if self.layout.eq_open {
                     self.layout.eq_open = false;
+                } else if self.layout.focus {
+                    self.layout.focus = false;
                 } else if self.layout.side || self.layout.queue {
                     self.layout.side = false;
                     self.layout.queue = false;
@@ -439,6 +443,7 @@ impl Player {
                 && ((modifiers.command && !modifiers.alt && key == Key::F)
                     || (modifiers.is_none() && key == Key::Slash))
             {
+                self.layout.focus = false;
                 self.layout.now = false;
                 self.layout.side = false;
                 self.layout.queue = false;
@@ -471,8 +476,14 @@ impl Player {
                 Key::ArrowDown => self.set_volume(self.state.volume - 0.05),
                 _ if repeat => {}
                 Key::N => {
-                    self.layout.settings = false;
-                    self.layout.now = !self.layout.now;
+                    if self.layout.focus {
+                        self.layout.focus = false;
+                        self.layout.settings = false;
+                        self.layout.now = true;
+                    } else {
+                        self.layout.settings = false;
+                        self.layout.now = !self.layout.now;
+                    }
                 }
                 Key::F11 => self.toggle_focus(),
                 Key::Space => {
@@ -482,6 +493,8 @@ impl Player {
                 Key::Enter => {
                     if !self.layout.settings
                         && !self.layout.now
+                        && !self.layout.focus
+                        && !self.layout.catalog.is_home()
                         && let Some(index) = self.layout.catalog.selected_index()
                     {
                         ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Enter));
@@ -543,7 +556,7 @@ impl Player {
         }
     }
 
-    fn layout_glitch(&mut self, ctx: &egui::Context) -> f32 {
+    pub(super) fn layout_glitch(&mut self, ctx: &egui::Context) -> f32 {
         if !self.state.optics.glitch {
             self.layout.glitch = None;
         }
@@ -582,7 +595,7 @@ impl Player {
         }
     }
 
-    fn favorite(&mut self) {
+    pub(super) fn favorite(&mut self) {
         if let Some(path) = self.state.queue.get(self.state.track).cloned() {
             self.toggle_favorite(path);
         }
@@ -624,6 +637,9 @@ impl Player {
             if search_response.changed() {
                 self.layout.settings = false;
                 self.layout.now = false;
+                if !self.layout.search.trim().is_empty() && self.layout.catalog.is_home() {
+                    self.open_catalog(catalog::Page::All);
+                }
             }
             if clock {
                 ui.label(
@@ -679,11 +695,10 @@ impl Player {
             .max_height((height - status_height).max(24.0))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                label(ui, p, "БИБЛИОТЕКА", 11.0);
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
                 let active =
-                    !self.layout.settings && !self.layout.now && self.layout.catalog.is_all();
+                    !self.layout.settings && !self.layout.now && self.layout.catalog.is_home();
                 if response.hovered() || active {
                     paint_chamfered_row(
                         ui.painter(),
@@ -696,20 +711,18 @@ impl Player {
                         if active { p.hi } else { p.acc },
                     );
                 }
-                ui.painter().text(
+                let clipped = ui.painter().with_clip_rect(rect.shrink2(vec2(6.0, 0.0)));
+                clipped.text(
                     rect.min + vec2(10.0, 6.0),
                     Align2::LEFT_TOP,
-                    "Все треки",
+                    "Главная",
                     theme::mono_font(12.0),
                     if active { p.acc_ink } else { p.hi },
                 );
-                ui.painter().text(
+                clipped.text(
                     rect.min + vec2(10.0, 25.0),
                     Align2::LEFT_TOP,
-                    format!(
-                        "{} файлов",
-                        self.catalog.tracks.len().max(self.state.queue.len())
-                    ),
+                    "Волна · обзор",
                     label_font(10.0),
                     if active {
                         p.acc_ink.gamma_multiply(0.85)
@@ -718,12 +731,16 @@ impl Player {
                     },
                 );
                 response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Все треки")
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Главная")
                 });
                 if response.clicked() {
-                    self.open_catalog(catalog::Page::All);
+                    self.open_catalog(catalog::Page::Home);
                 }
+                ui.add_space(10.0);
+                let total_files = self.catalog.tracks.len().max(self.state.queue.len());
+                label(ui, p, format!("БИБЛИОТЕКА · {total_files}"), 10.0);
                 for (text, page) in [
+                    ("Все треки", catalog::Page::All),
                     ("Артисты", catalog::Page::Artists),
                     ("Альбомы", catalog::Page::Albums),
                     ("Плейлисты", catalog::Page::Playlists),
@@ -787,7 +804,7 @@ impl Player {
         }
     }
 
-    fn import_hint(&mut self) {
+    pub(super) fn import_hint(&mut self) {
         self.layout.settings = true;
         self.layout.settings_tab = super::settings_page::SettingsTab::Library;
         self.layout.side = false;
@@ -896,152 +913,13 @@ impl Player {
             });
     }
 
-    fn toggle_focus(&mut self) {
+    pub(super) fn toggle_focus(&mut self) {
         self.layout.focus = !self.layout.focus;
         if self.layout.focus {
             self.layout.settings = false;
             self.layout.eq_open = false;
             self.layout.side = false;
             self.layout.queue = false;
-        }
-    }
-
-    fn focus_page(&mut self, ui: &mut Ui, mut p: Palette, screen: Rect) {
-        let ctx = ui.ctx().clone();
-        let target = self
-            .layout
-            .embedded_cover
-            .color
-            .map_or(p.acc, |[r, g, b]| egui::Color32::from_rgb(r, g, b));
-        let seconds = ctx.input(|input| input.stable_dt).min(0.1);
-        let color = self
-            .layout
-            .scene_color
-            .unwrap_or(target)
-            .lerp_to_gamma(target, 1.0 - (-2.8 * seconds).exp());
-        self.layout.scene_color = Some(color);
-        let bass = if self.spectrum.live {
-            self.spectrum
-                .bands
-                .iter()
-                .take(5)
-                .copied()
-                .fold(0.0, f32::max)
-        } else {
-            0.0
-        };
-        p.bg = egui::Color32::from_rgb(9, 11, 19);
-        p.pan = egui::Color32::from_rgb(19, 22, 34);
-        p.line = color.lerp_to_gamma(p.pan, 0.62);
-        p.acc = color.lerp_to_gamma(egui::Color32::WHITE, 0.54);
-        p.fg = p.acc.lerp_to_gamma(egui::Color32::WHITE, 0.55);
-        p.hi = egui::Color32::from_rgb(246, 245, 255);
-        p.dim = p.fg.gamma_multiply(0.78);
-        if self.layout.applied_theme
-            != Some((self.state.palette, true, self.state.appearance.font_scale))
-        {
-            theme::apply(&ctx, p, self.state.appearance.font_scale);
-            self.layout.applied_theme =
-                Some((self.state.palette, true, self.state.appearance.font_scale));
-        }
-        ui.set_style(ctx.global_style());
-        if let Some(effects) = &self.effects {
-            let data = EffectFrame::focus(
-                screen.size(),
-                self.animation_start.elapsed().as_secs_f32(),
-                color,
-                f32::from(self.state.appearance.fog) / 100.0,
-                bass,
-            );
-            effects.background(&ctx, screen, &data);
-        } else {
-            ui.painter().rect_filled(screen, 0, p.bg);
-        }
-        ui.horizontal(|ui| {
-            if button(ui, p, "ВЫЙТИ · ESC", false).clicked() {
-                self.layout.focus = false;
-            }
-            if button(ui, p, "НАСТРОЙКИ", self.layout.settings).clicked() {
-                self.layout.settings = !self.layout.settings;
-            }
-        });
-        let path = self.state.queue.get(self.state.track);
-        let title = path.map_or_else(
-            || "Ничего не играет".into(),
-            |path| self.display_title(path).into_owned(),
-        );
-        let metadata = path.and_then(|path| self.catalog.track(path));
-        let artist = metadata.and_then(|track| track.artist.clone());
-        let glyph = metadata
-            .map_or(p.glyph, |track| track.glyph.as_str())
-            .to_owned();
-        let texture = self.current_cover();
-        let wide = ui.available_width() >= 720.0;
-        let art_side = if wide {
-            (ui.available_width() * 0.36)
-                .min(ui.available_height() * 0.72)
-                .clamp(120.0, 520.0)
-        } else {
-            (ui.available_width() * 0.61)
-                .min(ui.available_height() * 0.46)
-                .clamp(88.0, 340.0)
-        };
-        let open_space = if wide { art_side } else { art_side + 136.0 };
-        ui.add_space(((ui.available_height() - open_space) * 0.41).max(12.0));
-        let controls = |self_: &mut Self, ui: &mut Ui| {
-            ui.label(
-                RichText::new(&title)
-                    .font(label_font(if wide { 43.0 } else { 27.0 }))
-                    .color(p.hi),
-            );
-            if let Some(artist) = &artist {
-                label(ui, p, artist, 14.0);
-            }
-            ui.add_space(14.0);
-            self_.seek_control(ui, p, ui.available_width().clamp(96.0, 280.0), 18.0);
-            label(
-                ui,
-                p,
-                format!(
-                    "{} / {}",
-                    time_label(self_.state.position),
-                    time_label(self_.total)
-                ),
-                11.0,
-            );
-            ui.horizontal(|ui| {
-                self_.transport(ui, p, true);
-            });
-        };
-        egui::ScrollArea::vertical()
-            .id_salt("focus-content")
-            .show(ui, |ui| {
-                if wide {
-                    ui.add_space(3.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space((ui.available_width() * 0.10).min(100.0));
-                        cover(ui, p, art_side, Some(&glyph), texture, Sense::hover());
-                        ui.add_space(24.0);
-                        ui.vertical(|ui| controls(self, ui));
-                    });
-                } else {
-                    ui.vertical_centered(|ui| {
-                        cover(ui, p, art_side, Some(&glyph), texture, Sense::hover());
-                        ui.add_space(12.0);
-                        controls(self, ui);
-                    });
-                }
-            });
-        if self.layout.settings {
-            drawer(&ctx, "focus-settings", screen, panel(p, 20, 18), |ui| {
-                self.settings_page(ui, p);
-            });
-        }
-        self.volume_osd(&ctx, p, screen);
-        self.draw_toast(&ctx, p, screen);
-        super::effects::style_text(&ctx, ui.layer_id(), p, self.state.optics.glow, 0.0);
-        if self.state.appearance.fog > 0 || self.playing || color != target {
-            ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
 
@@ -1054,8 +932,12 @@ impl Player {
             })
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if labeled_icon(ui, p, Icon::Back, "БИБЛИОТЕКА · ESC", false).clicked()
-                    {
+                    let back_label = if self.layout.catalog.is_home() {
+                        "ГЛАВНАЯ · ESC"
+                    } else {
+                        "БИБЛИОТЕКА · ESC"
+                    };
+                    if labeled_icon(ui, p, Icon::Back, back_label, false).clicked() {
                         self.layout.now = false;
                     }
                     if button(ui, p, "ФОКУС · F11", false).clicked() {
@@ -1383,7 +1265,7 @@ impl Player {
         }
     }
 
-    fn transport(&mut self, ui: &mut Ui, p: Palette, compact: bool) {
+    pub(super) fn transport(&mut self, ui: &mut Ui, p: Palette, compact: bool) {
         let ready = self.engine.is_some() && !self.state.queue.is_empty();
         let size = if compact {
             vec2(26.0, 28.0)
@@ -1429,7 +1311,7 @@ impl Player {
         }
     }
 
-    fn seek_control(&mut self, ui: &mut Ui, p: Palette, width: f32, height: f32) {
+    pub(super) fn seek_control(&mut self, ui: &mut Ui, p: Palette, width: f32, height: f32) {
         let ratio = if self.total > 0.0 {
             self.state.position / self.total
         } else {
@@ -1446,7 +1328,7 @@ impl Player {
         }
     }
 
-    fn volume_control(&mut self, ui: &mut Ui, p: Palette) {
+    pub(super) fn volume_control(&mut self, ui: &mut Ui, p: Palette) {
         let mute = button(ui, p, "VOL", self.layout.mute_restore.is_some())
             .on_hover_text("Громкость · колесо, M — без звука");
         if mute.clicked() {
@@ -1468,7 +1350,7 @@ impl Player {
         }
     }
 
-    fn volume_osd(&self, ctx: &egui::Context, p: Palette, screen: Rect) {
+    pub(super) fn volume_osd(&self, ctx: &egui::Context, p: Palette, screen: Rect) {
         let Some(remaining) = self
             .layout
             .volume_osd_until
@@ -1502,7 +1384,7 @@ impl Player {
             });
     }
 
-    fn draw_toast(&self, ctx: &egui::Context, p: Palette, screen: Rect) {
+    pub(super) fn draw_toast(&self, ctx: &egui::Context, p: Palette, screen: Rect) {
         let Some((message, until)) = &self.toast else {
             return;
         };
@@ -1633,7 +1515,7 @@ fn drag_dimension(
     })
 }
 
-fn depth_shadow(p: Palette, depth: DepthLevel, elevated: bool) -> egui::Shadow {
+pub(super) fn depth_shadow(p: Palette, depth: DepthLevel, elevated: bool) -> egui::Shadow {
     match depth {
         DepthLevel::Flat => egui::Shadow::NONE,
         DepthLevel::Medium => egui::Shadow {
@@ -1651,7 +1533,7 @@ fn depth_shadow(p: Palette, depth: DepthLevel, elevated: bool) -> egui::Shadow {
     }
 }
 
-fn panel(p: Palette, x: i8, y: i8) -> egui::Frame {
+pub(super) fn panel(p: Palette, x: i8, y: i8) -> egui::Frame {
     egui::Frame::NONE
         .fill(p.pan)
         .stroke(Stroke::new(1.0, p.line))
@@ -1667,7 +1549,7 @@ fn rect_between(screen: Rect, top: f32, bottom: f32) -> Rect {
     Rect::from_min_max(screen.min + vec2(0.0, top), screen.max - vec2(0.0, bottom))
 }
 
-fn drawer(
+pub(super) fn drawer(
     ctx: &egui::Context,
     id: &str,
     rect: Rect,

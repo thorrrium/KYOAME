@@ -375,6 +375,58 @@ impl Player {
         }
     }
 
+    pub(super) fn play_shuffled_queue(&mut self, queue: Vec<PathBuf>) -> bool {
+        if queue.is_empty() {
+            return false;
+        }
+        let order = shuffled_queue(queue.len(), None);
+        let Some(&start) = order.first() else {
+            return false;
+        };
+        let previous = std::mem::replace(&mut self.state.queue, queue);
+        if self.send_queue(order, start) {
+            self.state.shuffle = true;
+            self.shuffle_history.clear();
+            self.total = 0.0;
+            self.dirty = true;
+            self.cue(start, 0.0, false);
+            true
+        } else {
+            self.state.queue = previous;
+            false
+        }
+    }
+
+    pub(super) fn next_track_index(&self) -> Option<usize> {
+        let len = self.state.queue.len();
+        if len == 0 {
+            return None;
+        }
+        if self.state.repeat == RepeatMode::Track {
+            return (self.state.track < len).then_some(self.state.track);
+        }
+        if self.state.shuffle && self.shuffle_order.len() == len {
+            let at = self
+                .shuffle_order
+                .iter()
+                .position(|&index| index == self.state.track)?;
+            if let Some(&next) = self.shuffle_order.get(at + 1) {
+                return Some(next);
+            }
+            return (self.state.repeat == RepeatMode::Queue).then(|| self.shuffle_order[0]);
+        }
+        if self.state.track + 1 < len {
+            Some(self.state.track + 1)
+        } else {
+            (self.state.repeat == RepeatMode::Queue).then_some(0)
+        }
+    }
+
+    pub(super) fn next_track_path(&self) -> Option<&PathBuf> {
+        self.next_track_index()
+            .and_then(|index| self.state.queue.get(index))
+    }
+
     pub(super) fn library_command(&mut self, command: LibraryCommand) -> bool {
         if self
             .library

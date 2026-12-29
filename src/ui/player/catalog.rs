@@ -21,12 +21,13 @@ use crate::{
 fn row_height() -> f32 {
     (36.0 * crate::ui::theme::font_scale()).round().max(30.0)
 }
-const UNKNOWN_ARTIST: &str = "Неизвестный артист";
-const UNKNOWN_ALBUM: &str = "Без альбома";
+pub(in crate::ui::player) const UNKNOWN_ARTIST: &str = "Неизвестный артист";
+pub(in crate::ui::player) const UNKNOWN_ALBUM: &str = "Без альбома";
 
 #[derive(Clone, Default, PartialEq, Eq)]
-pub(super) enum Page {
+pub(in crate::ui::player) enum Page {
     #[default]
+    Home,
     All,
     Artists,
     Albums,
@@ -51,7 +52,7 @@ enum Sort {
 }
 
 #[derive(Default)]
-pub(super) struct CatalogUi {
+pub(in crate::ui::player) struct CatalogUi {
     page: Page,
     rows: Vec<PathBuf>,
     groups: Vec<(String, usize)>,
@@ -64,13 +65,13 @@ pub(super) struct CatalogUi {
 }
 
 #[derive(Default)]
-pub(super) struct EmbeddedCover {
+pub(in crate::ui::player) struct EmbeddedCover {
     pub(super) requested: Option<PathBuf>,
     pub(super) pending: Option<crate::library::covers::RgbaImage>,
     pub(super) texture: Option<TextureHandle>,
     pub(super) source: Option<crate::library::covers::RgbaImage>,
     pub(super) appearance: Option<(crate::persist::CoverStyle, usize)>,
-    pub(super) color: Option<[u8; 3]>,
+    pub(in crate::ui::player) color: Option<[u8; 3]>,
 }
 
 enum Dialog {
@@ -163,8 +164,8 @@ impl Layout {
 }
 
 impl CatalogUi {
-    pub(super) fn is_all(&self) -> bool {
-        self.page == Page::All
+    pub(in crate::ui::player) fn is_home(&self) -> bool {
+        self.page == Page::Home
     }
 
     pub(super) fn has_dialog(&self) -> bool {
@@ -218,7 +219,7 @@ fn playback_rows(
     Some((queue, track))
 }
 
-fn artist(track: &Track) -> &str {
+pub(in crate::ui::player) fn artist(track: &Track) -> &str {
     track
         .artist
         .as_deref()
@@ -226,7 +227,7 @@ fn artist(track: &Track) -> &str {
         .unwrap_or(UNKNOWN_ARTIST)
 }
 
-fn album(track: &Track) -> &str {
+pub(in crate::ui::player) fn album(track: &Track) -> &str {
     track
         .album
         .as_deref()
@@ -234,7 +235,7 @@ fn album(track: &Track) -> &str {
         .unwrap_or(UNKNOWN_ALBUM)
 }
 
-fn track_count(n: usize) -> String {
+pub(in crate::ui::player) fn track_count(n: usize) -> String {
     let word = if (11..=14).contains(&(n % 100)) {
         "треков"
     } else {
@@ -247,7 +248,7 @@ fn track_count(n: usize) -> String {
     format!("{n} {word}")
 }
 
-fn format_label(path: &Path, meta: Option<&Track>) -> String {
+pub(in crate::ui::player) fn format_label(path: &Path, meta: Option<&Track>) -> String {
     let format = path
         .extension()
         .and_then(|text| text.to_str())
@@ -258,7 +259,7 @@ fn format_label(path: &Path, meta: Option<&Track>) -> String {
 }
 
 impl Player {
-    pub(super) fn open_catalog(&mut self, page: Page) {
+    pub(in crate::ui::player) fn open_catalog(&mut self, page: Page) {
         let view = &mut self.layout.catalog;
         if view.page != page {
             view.page = page;
@@ -290,7 +291,7 @@ impl Player {
         self.layout.catalog.dialog = Some(Dialog::Folder(FolderPicker::open(start)));
     }
 
-    pub(super) fn current_cover(&self) -> Option<widgets::CoverArt> {
+    pub(in crate::ui::player) fn current_cover(&self) -> Option<widgets::CoverArt> {
         self.current_cover_handle()
             .map(|(texture, snap_60)| widgets::CoverArt {
                 texture: texture.id(),
@@ -401,7 +402,7 @@ impl Player {
                 }
                 view.groups = groups.into_iter().collect();
             }
-            Page::Playlists => {}
+            Page::Home | Page::Playlists => {}
             Page::Playlist(id) => {
                 if let Some(playlist) = self
                     .catalog
@@ -536,8 +537,13 @@ impl Player {
     pub(super) fn library(&mut self, ui: &mut Ui, p: Palette) {
         self.refresh_catalog();
         let page = self.layout.catalog.page.clone();
+        if page == Page::Home {
+            self.home_page(ui, p);
+            return;
+        }
         let detail = matches!(page, Page::Artist(_) | Page::Album(..) | Page::Playlist(_));
         let title = match &page {
+            Page::Home => "ГЛАВНАЯ",
             Page::All => "ВСЕ ТРЕКИ",
             Page::Artists => "АРТИСТЫ",
             Page::Albums => "АЛЬБОМЫ",
@@ -719,6 +725,10 @@ impl Player {
         if let Some((path, tracks)) = export {
             self.library_command(Command::ExportPlaylist(path, tracks));
         }
+    }
+
+    pub(in crate::ui::player) fn open_new_playlist_dialog(&mut self) {
+        self.name_playlist(Vec::new());
     }
 
     fn name_playlist(&mut self, paths: Vec<PathBuf>) {
@@ -1402,6 +1412,7 @@ mod tests {
     #[test]
     fn release_scrolls_virtualized_catalog_of_ten_thousand_tracks() {
         let mut player = Player::with_state(Default::default());
+        player.layout.catalog.page = Page::All;
         let tracks = (0..10_000)
             .map(|index| Track {
                 path: format!("Track-{index:05}.wav").into(),
