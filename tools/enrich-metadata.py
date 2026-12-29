@@ -46,11 +46,13 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -354,21 +356,29 @@ def clean_title_for_query(title: str, artist: str = "") -> str:
     return t or (title or "").strip()
 
 
-def should_query_vocadb(artist: str, title: str, tags_count: int, has_cover: bool, has_date: bool) -> bool:
+def has_vocadb_cues(artist: str, title: str) -> bool:
     blob = f"{artist} {title}".lower()
     if CJK_RE.search(blob):
         return True
     if re.search(r"(?:^|[\s_\-])[\w]+-p(?:\s|$|,)", blob):
         return True
-    if any(cue in blob for cue in VOCADB_CUES):
+    return any(cue in blob for cue in VOCADB_CUES)
+
+
+def has_touhou_cues(artist: str, title: str) -> bool:
+    blob = f"{artist} {title}".lower()
+    return any(cue in blob for cue in TOUHOU_CUES)
+
+
+def should_query_vocadb(artist: str, title: str, tags_count: int, has_cover: bool, has_date: bool) -> bool:
+    if has_vocadb_cues(artist, title):
         return True
     # Cascade fallback when earlier sources are sparse.
     return tags_count < 2 or not has_cover or not has_date
 
 
 def should_query_touhoudb(artist: str, title: str, tags_count: int) -> bool:
-    blob = f"{artist} {title}".lower()
-    if any(cue in blob for cue in TOUHOU_CUES):
+    if has_touhou_cues(artist, title):
         return True
     return tags_count < 1
 
@@ -492,8 +502,10 @@ CREATE INDEX IF NOT EXISTS idx_similar_artists_score ON similar_artists(artist, 
 
 def open_db(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(db_path), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 30000;")
+    conn.execute("PRAGMA synchronous = NORMAL;")
     conn.executescript(SCHEMA_SQL)
     conn.commit()
     return conn
@@ -584,15 +596,21 @@ def store_similar_artists(
 # ---------------------------------------------------------------------------
 
 class RateLimiter:
+    """Thread-safe slot-reserving rate limiter that sleeps outside the lock."""
+
     def __init__(self, min_interval_sec: float) -> None:
         self.min_interval = min_interval_sec
-        self._last = 0.0
+        self._lock = threading.Lock()
+        self._next_at = 0.0
 
     def wait(self) -> None:
-        delta = time.monotonic() - self._last
-        if delta < self.min_interval:
-            time.sleep(self.min_interval - delta)
-        self._last = time.monotonic()
+        with self._lock:
+            now = time.monotonic()
+            scheduled = max(now, self._next_at)
+            self._next_at = scheduled + self.min_interval
+        delay = scheduled - now
+        if delay > 0:
+            time.sleep(delay)
 
 
 def http_request(
@@ -1308,16 +1326,31 @@ class DiscogsClient:
 
     def __init__(self, token: str) -> None:
         self.token = token.strip()
-        self.limiter = RateLimiter(1.1)
+        self.limiter = RateLimiter(1.05)
+        self.auth_failed = False
+        self._warn_lock = threading.Lock()
 
     def lookup(self, artist_variants: list[str], title: str) -> dict[str, Any] | None:
+        if self.auth_failed:
+            return None
         q = f"{artist_variants[0]} {title}".strip() if artist_variants else title.strip()
         url = f"{DISCOGS_API}/database/search?{urllib.parse.urlencode({'q': q, 'type': 'release', 'per_page': 5})}"
-        data, _ = http_get_json(
+        data, status = http_get_json(
             url,
             self.limiter,
             extra_headers={"Authorization": f"Discogs token={self.token}"},
         )
+        if status == 401:
+            with self._warn_lock:
+                if not self.auth_failed:
+                    self.auth_failed = True
+                    print(
+                        "[WARN] Discogs отклонил токен (HTTP 401) — отключаю Discogs на этот запуск. "
+                        "Проверьте файл target/music-export/.discogs-token или DISCOGS_TOKEN.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+            return None
         results = (data or {}).get("results") or []
         if not results:
             return None
@@ -1709,6 +1742,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no-write-tags", action="store_true", help="Только заполнить SQLite-базу, не писать теги в файлы")
     p.add_argument("--overwrite", action="store_true", help="Перезаписывать уже существующие date/genre/обложки")
     p.add_argument("--limit", type=int, default=0, help="Обработать не более N треков за запуск (0 = все)")
+    p.add_argument("--workers", type=int, default=6, help="Количество параллельных потоков (1..12, по умолчанию 6)")
+    p.add_argument("--log-file", type=Path, default=None, help="Дополнительно писать лог прогресса в файл (UTF-8)")
     p.add_argument("--sample-diverse", action="store_true", help="Выбрать разные нишевые артисты для показательного теста")
     p.add_argument("--init-db-only", action="store_true", help="Только создать схему SQLite и выйти")
     p.add_argument("--stats", action="store_true", help="Показать статистику уже заполненной SQLite-базы и выйти")
@@ -1786,20 +1821,94 @@ def main() -> None:
     files = select_diverse_files(all_files, scan_cache, args.limit) if args.sample_diverse else all_files
 
     active_names = sorted(enabled)
-    print(f"Найдено аудиофайлов: {len(all_files)} | к обработке: {len(files)} | база: {db_path}")
-    print(f"Источники ({len(active_names)}): {', '.join(active_names)}")
-    if m is None:
-        print("Режим без mutagen: теги читаются из local-scan-cache.json / ffprobe (только SQLite).")
-    if not discogs_token:
-        print("Discogs отключён (опционально: задайте DISCOGS_TOKEN для глубоких андерграунд-стилей).")
+    workers = max(1, min(int(args.workers or 1), 12))
+    log_lock = threading.Lock()
+    log_fh = None
+    if args.log_file:
+        args.log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_fh = args.log_file.open("a", encoding="utf-8", buffering=1)
 
+    def emit(msg: str, *, err: bool = False) -> None:
+        with log_lock:
+            stream = sys.stderr if err else sys.stdout
+            print(msg, file=stream, flush=True)
+            if log_fh is not None:
+                log_fh.write(msg + "\n")
+                log_fh.flush()
+
+    emit(f"Найдено аудиофайлов: {len(all_files)} | к обработке: {len(files)} | потоков: {workers} | база: {db_path}")
+    emit(f"Источники ({len(active_names)}): {', '.join(active_names)}")
+    if m is None:
+        emit("Режим без mutagen: теги читаются из local-scan-cache.json / ffprobe (только SQLite).")
+    if not discogs_token:
+        emit("Discogs отключён (опционально: задайте DISCOGS_TOKEN для глубоких андерграунд-стилей).")
+
+    db_lock = threading.Lock()
+    key_locks_guard = threading.Lock()
+    key_locks: dict[str, threading.Lock] = {}
+    stats_lock = threading.Lock()
+    stop_event = threading.Event()
+
+    def get_key_lock(key: str) -> threading.Lock:
+        with key_locks_guard:
+            lk = key_locks.get(key)
+            if lk is None:
+                lk = threading.Lock()
+                key_locks[key] = lk
+            return lk
+
+    def db_get_artist_cache(a_key: str, source: str) -> Any | None:
+        with db_lock:
+            return get_artist_cache(conn, a_key, source)
+
+    def db_set_artist_cache(a_key: str, source: str, a_name: str, payload: Any) -> None:
+        with db_lock:
+            set_artist_cache(conn, a_key, source, a_name, payload)
+            conn.commit()
+
+    def db_get_album_cache(c_key: str) -> Any | None:
+        with db_lock:
+            return get_album_cache(conn, c_key)
+
+    def db_set_album_cache(c_key: str, payload: Any) -> None:
+        with db_lock:
+            set_album_cache(conn, c_key, payload)
+            conn.commit()
+
+    # Filter pending tracks upfront so progress percentages and ETA are accurate.
+    pending: list[tuple[Path, dict[str, Any] | None]] = []
+    with db_lock:
+        for p in files:
+            if args.limit and len(pending) >= args.limit:
+                break
+            p_str = str(p)
+            ex = conn.execute("SELECT * FROM tracks WHERE path = ?", (p_str,)).fetchone()
+            if ex and not args.overwrite and (not write_tags or ex["tags_written"]):
+                done_prev = set(json.loads(ex["sources_done_json"] or "[]"))
+                if "cascade_v2" in done_prev:
+                    continue
+            pending.append((p, dict(ex) if ex else None))
+
+    total_pending = len(pending)
+    if total_pending == 0:
+        emit("Все выбранные треки уже обработаны (cascade_v2).")
+        print_stats(conn)
+        if log_fh is not None:
+            log_fh.close()
+        conn.close()
+        return
+
+    emit(f"Треков в очереди (пропущено уже готовых): {total_pending} / {len(files)}")
+
+    started_at = time.monotonic()
     processed = 0
     written_count = 0
     covers_embedded = 0
+    errors_count = 0
     source_hits: Counter[str] = Counter()
 
-    def add_tag(
-        path_str: str,
+    def record_tag(
+        pending_tags: list[tuple[str, int, str, str]],
         weighted_tags: list[tuple[str, int, str, str]],
         tag: str,
         weight: int,
@@ -1809,28 +1918,23 @@ def main() -> None:
         clean = (tag or "").strip()
         if not clean:
             return
-        conn.execute(
-            "INSERT OR REPLACE INTO track_tags(track_path, tag, weight, source, category) VALUES (?, ?, ?, ?, ?)",
-            (path_str, clean, max(1, int(weight or 1)), source, category or ""),
-        )
-        weighted_tags.append((clean, max(1, int(weight or 1)), source, category or ""))
+        w = max(1, int(weight or 1))
+        cat = category or ""
+        pending_tags.append((clean, w, source, cat))
+        weighted_tags.append((clean, w, source, cat))
 
-    for path in files:
-        if args.limit and processed >= args.limit:
-            break
+    def process_one(item: tuple[Path, dict[str, Any] | None]) -> None:
+        nonlocal processed, written_count, covers_embedded, errors_count
+        if stop_event.is_set():
+            return
+        path, existing = item
         path_str = str(path)
-        existing = conn.execute("SELECT * FROM tracks WHERE path = ?", (path_str,)).fetchone()
-        if existing and not args.overwrite and (not write_tags or existing["tags_written"]):
-            done_prev = set(json.loads(existing["sources_done_json"] or "[]"))
-            if "cascade_v2" in done_prev:
-                continue
-
         try:
             meta = read_local_tags(path, m, scan_cache)
             artist = (meta["artist"] or "").strip()
             title_raw = (meta["title"] or "").strip()
             if not title_raw:
-                continue
+                return
             artist_variants = clean_artist_variants(artist)
             primary_artist = artist_variants[0] if artist_variants else artist
             artist_key = norm_key(primary_artist)
@@ -1852,22 +1956,89 @@ def main() -> None:
             caa_rel_mbid = None
             wikidata_qid = None
 
-            conn.execute(
-                """
-                INSERT INTO tracks(path, artist, title, album, duration, date, genre, cover_embedded, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(path) DO UPDATE SET
-                  artist = excluded.artist,
-                  title = excluded.title,
-                  album = excluded.album,
-                  duration = excluded.duration,
-                  updated_at = excluded.updated_at
-                """,
-                (path_str, artist, title_raw, meta["album"], duration, date, genre, int(cover_done), now_iso()),
-            )
-
+            pending_tags: list[tuple[str, int, str, str]] = []
             weighted_tags: list[tuple[str, int, str, str]] = []
+            pending_sim_artists: list[tuple[str, str, list[tuple[str, float, str | None]]]] = []
+            pending_sim_tracks: list[tuple[str, str, float]] = []
             hit_sources: list[str] = []
+            local_hits: Counter[str] = Counter()
+
+            def run_vocadb_pass(include_song: bool = True) -> None:
+                nonlocal voca_song_id, date, cover_url, cover_source
+                if not vocadb:
+                    return
+                if include_song:
+                    vhit = vocadb.lookup_song(artist_variants, clean_title, duration)
+                    if vhit:
+                        voca_song_id = vhit.get("song_id")
+                        hit_sources.append("vocadb")
+                        local_hits["vocadb"] += 1
+                        if not date and vhit.get("date"):
+                            date = vhit["date"]
+                        if not cover_url and vhit.get("cover_url"):
+                            cover_url = vhit["cover_url"]
+                            cover_source = "vocadb"
+                        for tname, cnt, cat in vhit.get("tags") or []:
+                            record_tag(pending_tags, weighted_tags, tname, cnt, "vocadb_song", cat)
+                if artist_variants:
+                    with get_key_lock(f"vocadb_artist:{artist_key}"):
+                        va = db_get_artist_cache(artist_key, "vocadb_artist")
+                        if va is None:
+                            va = vocadb.lookup_artist(artist_variants) or {}
+                            db_set_artist_cache(artist_key, "vocadb_artist", primary_artist, va)
+                    if isinstance(va, dict) and va.get("tags"):
+                        if "vocadb" not in hit_sources:
+                            hit_sources.append("vocadb_artist")
+                        local_hits["vocadb_artist"] += 1
+                        for tname, cnt, cat in va["tags"]:
+                            record_tag(pending_tags, weighted_tags, tname, cnt, "vocadb_artist", cat)
+
+            def run_utaitedb_pass(include_song: bool = True) -> None:
+                nonlocal voca_song_id, date, cover_url, cover_source
+                if not utaitedb:
+                    return
+                if include_song:
+                    uhit = utaitedb.lookup_song(artist_variants, clean_title, duration)
+                    if uhit:
+                        hit_sources.append("utaitedb")
+                        local_hits["utaitedb"] += 1
+                        if not voca_song_id:
+                            voca_song_id = uhit.get("song_id")
+                        if not date and uhit.get("date"):
+                            date = uhit["date"]
+                        if not cover_url and uhit.get("cover_url"):
+                            cover_url = uhit["cover_url"]
+                            cover_source = "utaitedb"
+                        for tname, cnt, cat in uhit.get("tags") or []:
+                            record_tag(pending_tags, weighted_tags, tname, cnt, "utaitedb_song", cat)
+                if artist_variants:
+                    with get_key_lock(f"utaitedb_artist:{artist_key}"):
+                        ua = db_get_artist_cache(artist_key, "utaitedb_artist")
+                        if ua is None:
+                            ua = utaitedb.lookup_artist(artist_variants) or {}
+                            db_set_artist_cache(artist_key, "utaitedb_artist", primary_artist, ua)
+                    if isinstance(ua, dict) and ua.get("tags"):
+                        if "utaitedb" not in hit_sources:
+                            hit_sources.append("utaitedb_artist")
+                        local_hits["utaitedb_artist"] += 1
+                        for tname, cnt, cat in ua["tags"]:
+                            record_tag(pending_tags, weighted_tags, tname, cnt, "utaitedb_artist", cat)
+
+            def run_touhoudb_pass() -> None:
+                nonlocal date, cover_url, cover_source
+                if not touhoudb:
+                    return
+                thit = touhoudb.lookup_song(artist_variants, clean_title, duration)
+                if thit:
+                    hit_sources.append("touhoudb")
+                    local_hits["touhoudb"] += 1
+                    if not date and thit.get("date"):
+                        date = thit["date"]
+                    if not cover_url and thit.get("cover_url"):
+                        cover_url = thit["cover_url"]
+                        cover_source = "touhoudb"
+                    for tname, cnt, cat in thit.get("tags") or []:
+                        record_tag(pending_tags, weighted_tags, tname, cnt, "touhoudb_song", cat)
 
             # --- 1. Deezer ---
             if deezer:
@@ -1876,107 +2047,55 @@ def main() -> None:
                     dz_track_id = dz_hit.get("track_id")
                     dz_artist_id = dz_hit.get("artist_id")
                     hit_sources.append("deezer")
-                    source_hits["deezer"] += 1
+                    local_hits["deezer"] += 1
                     if not cover_url and dz_hit.get("album_cover"):
                         cover_url = dz_hit["album_cover"]
                         cover_source = "deezer"
                     alb_id = dz_hit.get("album_id")
                     if alb_id:
                         ckey = f"deezer:album:{alb_id}"
-                        alb = get_album_cache(conn, ckey)
-                        if alb is None:
-                            alb = deezer.get_album(int(alb_id)) or {}
-                            set_album_cache(conn, ckey, alb)
+                        with get_key_lock(ckey):
+                            alb = db_get_album_cache(ckey)
+                            if alb is None:
+                                alb = deezer.get_album(int(alb_id)) or {}
+                                db_set_album_cache(ckey, alb)
                         if not date and alb.get("release_date"):
                             date = alb["release_date"]
                         if not cover_url and alb.get("cover_url"):
                             cover_url = alb["cover_url"]
                             cover_source = "deezer"
                         for g in alb.get("genres") or []:
-                            add_tag(path_str, weighted_tags, g, 10, "deezer", "Genres")
+                            record_tag(pending_tags, weighted_tags, g, 10, "deezer", "Genres")
                 elif artist_variants:
-                    # Fallback artist search to still populate related artists.
-                    dz_a = get_artist_cache(conn, artist_key, "deezer_artist")
-                    if dz_a is None:
-                        dz_a = deezer.search_artist(artist_variants) or {}
-                        set_artist_cache(conn, artist_key, "deezer_artist", primary_artist, dz_a)
+                    with get_key_lock(f"deezer_artist:{artist_key}"):
+                        dz_a = db_get_artist_cache(artist_key, "deezer_artist")
+                        if dz_a is None:
+                            dz_a = deezer.search_artist(artist_variants) or {}
+                            db_set_artist_cache(artist_key, "deezer_artist", primary_artist, dz_a)
                     dz_artist_id = dz_a.get("id") if isinstance(dz_a, dict) else None
 
                 if dz_artist_id and primary_artist:
-                    rel = get_artist_cache(conn, artist_key, "deezer_related")
-                    if rel is None:
-                        rel = deezer.get_related_artists(int(dz_artist_id))
-                        set_artist_cache(conn, artist_key, "deezer_related", primary_artist, rel)
+                    with get_key_lock(f"deezer_related:{artist_key}"):
+                        rel = db_get_artist_cache(artist_key, "deezer_related")
+                        if rel is None:
+                            rel = deezer.get_related_artists(int(dz_artist_id))
+                            db_set_artist_cache(artist_key, "deezer_related", primary_artist, rel)
                     if rel:
-                        store_similar_artists(conn, primary_artist, "deezer", rel)
-                        source_hits["deezer_related"] += 1
+                        pending_sim_artists.append((primary_artist, "deezer", rel))
+                        local_hits["deezer_related"] += 1
 
-            # --- 2–4. VocaDB / UtaiteDB / TouhouDB ---
-            if vocadb and should_query_vocadb(artist, title_raw, len(weighted_tags), bool(cover_url), bool(date)):
-                vhit = vocadb.lookup_song(artist_variants, clean_title, duration)
-                if vhit:
-                    voca_song_id = vhit.get("song_id")
-                    hit_sources.append("vocadb")
-                    source_hits["vocadb"] += 1
-                    if not date and vhit.get("date"):
-                        date = vhit["date"]
-                    if not cover_url and vhit.get("cover_url"):
-                        cover_url = vhit["cover_url"]
-                        cover_source = "vocadb"
-                    for tname, cnt, cat in vhit.get("tags") or []:
-                        add_tag(path_str, weighted_tags, tname, cnt, "vocadb_song", cat)
-                if artist_variants:
-                    va = get_artist_cache(conn, artist_key, "vocadb_artist")
-                    if va is None:
-                        va = vocadb.lookup_artist(artist_variants) or {}
-                        set_artist_cache(conn, artist_key, "vocadb_artist", primary_artist, va)
-                    if isinstance(va, dict) and va.get("tags"):
-                        if "vocadb" not in hit_sources:
-                            hit_sources.append("vocadb_artist")
-                        source_hits["vocadb_artist"] += 1
-                        for tname, cnt, cat in va["tags"]:
-                            add_tag(path_str, weighted_tags, tname, cnt, "vocadb_artist", cat)
+            # --- 2–4. Immediate VocaDB/UtaiteDB/TouhouDB ONLY for tracks with niche cues ---
+            voca_tried = False
+            touhou_tried = False
+            if has_vocadb_cues(artist, title_raw):
+                voca_tried = True
+                run_vocadb_pass(include_song=True)
+                run_utaitedb_pass(include_song=True)
+            if has_touhou_cues(artist, title_raw):
+                touhou_tried = True
+                run_touhoudb_pass()
 
-            if utaitedb and should_query_vocadb(artist, title_raw, len(weighted_tags), bool(cover_url), bool(date)):
-                uhit = utaitedb.lookup_song(artist_variants, clean_title, duration)
-                if uhit:
-                    hit_sources.append("utaitedb")
-                    source_hits["utaitedb"] += 1
-                    if not voca_song_id:
-                        voca_song_id = uhit.get("song_id")
-                    if not date and uhit.get("date"):
-                        date = uhit["date"]
-                    if not cover_url and uhit.get("cover_url"):
-                        cover_url = uhit["cover_url"]
-                        cover_source = "utaitedb"
-                    for tname, cnt, cat in uhit.get("tags") or []:
-                        add_tag(path_str, weighted_tags, tname, cnt, "utaitedb_song", cat)
-                if artist_variants:
-                    ua = get_artist_cache(conn, artist_key, "utaitedb_artist")
-                    if ua is None:
-                        ua = utaitedb.lookup_artist(artist_variants) or {}
-                        set_artist_cache(conn, artist_key, "utaitedb_artist", primary_artist, ua)
-                    if isinstance(ua, dict) and ua.get("tags"):
-                        if "utaitedb" not in hit_sources:
-                            hit_sources.append("utaitedb_artist")
-                        source_hits["utaitedb_artist"] += 1
-                        for tname, cnt, cat in ua["tags"]:
-                            add_tag(path_str, weighted_tags, tname, cnt, "utaitedb_artist", cat)
-
-            if touhoudb and should_query_touhoudb(artist, title_raw, len(weighted_tags)):
-                thit = touhoudb.lookup_song(artist_variants, clean_title, duration)
-                if thit:
-                    hit_sources.append("touhoudb")
-                    source_hits["touhoudb"] += 1
-                    if not date and thit.get("date"):
-                        date = thit["date"]
-                    if not cover_url and thit.get("cover_url"):
-                        cover_url = thit["cover_url"]
-                        cover_source = "touhoudb"
-                    for tname, cnt, cat in thit.get("tags") or []:
-                        add_tag(path_str, weighted_tags, tname, cnt, "touhoudb_song", cat)
-
-            # --- 5. MusicBrainz ---
+            # --- 5. MusicBrainz (recording) ---
             if mb:
                 mb_hit = mb.lookup_recording(artist_variants, clean_title, duration)
                 if mb_hit:
@@ -1984,35 +2103,20 @@ def main() -> None:
                     mbid_rel = mb_hit.get("mbid_release")
                     mbid_art = mb_hit.get("mbid_artist")
                     hit_sources.append("musicbrainz")
-                    source_hits["musicbrainz"] += 1
+                    local_hits["musicbrainz"] += 1
                     if not date and mb_hit.get("date"):
                         date = mb_hit["date"]
                     for tname, cnt, cat in mb_hit.get("tags") or []:
-                        add_tag(path_str, weighted_tags, tname, cnt, "musicbrainz_recording", cat)
+                        record_tag(pending_tags, weighted_tags, tname, cnt, "musicbrainz_recording", cat)
 
-                if artist_variants:
-                    mba = get_artist_cache(conn, artist_key, "musicbrainz_artist")
-                    if mba is None:
-                        mba = mb.lookup_artist(artist_variants, mbid_art) or {}
-                        set_artist_cache(conn, artist_key, "musicbrainz_artist", primary_artist, mba)
-                    if isinstance(mba, dict) and mba:
-                        if not mbid_art and mba.get("mbid_artist"):
-                            mbid_art = mba["mbid_artist"]
-                        if not wikidata_qid and mba.get("wikidata_qid"):
-                            wikidata_qid = mba["wikidata_qid"]
-                        if mba.get("tags"):
-                            source_hits["musicbrainz_artist"] += 1
-                            if "musicbrainz" not in hit_sources:
-                                hit_sources.append("musicbrainz_artist")
-                            for tname, cnt, cat in mba["tags"]:
-                                add_tag(path_str, weighted_tags, tname, cnt, "musicbrainz_artist", cat)
-
-            # --- 6. ListenBrainz ---
+            # --- 6. ListenBrainz (recording metadata + similar) ---
+            got_lb_artist_tags = False
+            lb_artist_tags_for_cache: list[tuple[str, int, str]] = []
             if lb and mbid_rec:
                 lb_meta = lb.recording_metadata(mbid_rec)
                 if lb_meta:
                     hit_sources.append("listenbrainz")
-                    source_hits["listenbrainz"] += 1
+                    local_hits["listenbrainz"] += 1
                     if not date and lb_meta.get("date"):
                         date = lb_meta["date"]
                     if lb_meta.get("caa_release_mbid"):
@@ -2020,95 +2124,131 @@ def main() -> None:
                     if not wikidata_qid and lb_meta.get("wikidata_qid"):
                         wikidata_qid = lb_meta["wikidata_qid"]
                     for tname, cnt, src_label, cat in lb_meta.get("tags") or []:
-                        add_tag(path_str, weighted_tags, tname, cnt, src_label, cat)
+                        record_tag(pending_tags, weighted_tags, tname, cnt, src_label, cat)
+                        if src_label == "listenbrainz_artist":
+                            got_lb_artist_tags = True
+                            lb_artist_tags_for_cache.append((tname, cnt, cat))
 
                 sim_recs = lb.similar_recordings(mbid_rec)
-                for sim_a, sim_t, score in sim_recs:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO similar_tracks(track_path, similar_artist, similar_title, source, match_score) "
-                        "VALUES (?, ?, ?, 'listenbrainz', ?)",
-                        (path_str, sim_a, sim_t, score),
-                    )
                 if sim_recs:
-                    source_hits["listenbrainz_sim_tracks"] += 1
+                    pending_sim_tracks.extend(sim_recs)
+                    local_hits["listenbrainz_sim_tracks"] += 1
+
+            # --- 5b. MusicBrainz artist (skipped if LB already gave artist tags & MBID) ---
+            if mb and artist_variants:
+                if mbid_art and got_lb_artist_tags:
+                    with get_key_lock(f"musicbrainz_artist:{artist_key}"):
+                        if db_get_artist_cache(artist_key, "musicbrainz_artist") is None:
+                            db_set_artist_cache(
+                                artist_key,
+                                "musicbrainz_artist",
+                                primary_artist,
+                                {
+                                    "mbid_artist": mbid_art,
+                                    "tags": lb_artist_tags_for_cache,
+                                    "wikidata_qid": wikidata_qid,
+                                },
+                            )
+                else:
+                    with get_key_lock(f"musicbrainz_artist:{artist_key}"):
+                        mba = db_get_artist_cache(artist_key, "musicbrainz_artist")
+                        if mba is None:
+                            mba = mb.lookup_artist(artist_variants, mbid_art) or {}
+                            db_set_artist_cache(artist_key, "musicbrainz_artist", primary_artist, mba)
+                    if isinstance(mba, dict) and mba:
+                        if not mbid_art and mba.get("mbid_artist"):
+                            mbid_art = mba["mbid_artist"]
+                        if not wikidata_qid and mba.get("wikidata_qid"):
+                            wikidata_qid = mba["wikidata_qid"]
+                        if mba.get("tags"):
+                            local_hits["musicbrainz_artist"] += 1
+                            if "musicbrainz" not in hit_sources:
+                                hit_sources.append("musicbrainz_artist")
+                            for tname, cnt, cat in mba["tags"]:
+                                record_tag(pending_tags, weighted_tags, tname, cnt, "musicbrainz_artist", cat)
 
             if lb and mbid_art and primary_artist:
-                lb_sim = get_artist_cache(conn, artist_key, "listenbrainz_similar")
-                if lb_sim is None:
-                    lb_sim = lb.similar_artists(mbid_art)
-                    set_artist_cache(conn, artist_key, "listenbrainz_similar", primary_artist, lb_sim)
+                with get_key_lock(f"listenbrainz_similar:{artist_key}"):
+                    lb_sim = db_get_artist_cache(artist_key, "listenbrainz_similar")
+                    if lb_sim is None:
+                        lb_sim = lb.similar_artists(mbid_art)
+                        db_set_artist_cache(artist_key, "listenbrainz_similar", primary_artist, lb_sim)
                 if lb_sim:
-                    store_similar_artists(conn, primary_artist, "listenbrainz", lb_sim)
-                    source_hits["listenbrainz_sim_artists"] += 1
+                    pending_sim_artists.append((primary_artist, "listenbrainz", lb_sim))
+                    local_hits["listenbrainz_sim_artists"] += 1
 
             # --- 7. Cover Art Archive fallback ---
             if "caa" in enabled and not cover_url:
                 for rel_id in (caa_rel_mbid, mbid_rel):
                     if not rel_id:
                         continue
-                    caa_candidate = f"{CAA_URL}/{rel_id}/front-500"
-                    cover_url = caa_candidate
+                    cover_url = f"{CAA_URL}/{rel_id}/front-500"
                     cover_source = "caa"
                     hit_sources.append("caa")
-                    source_hits["caa"] += 1
+                    local_hits["caa"] += 1
                     break
 
-            # --- 8. Optional Discogs ---
+            # --- 8. Optional Discogs (rich underground styles/genres/year/cover) ---
             if discogs and (args.force_all_sources or len(weighted_tags) < 3 or not cover_url or not date):
                 dg_hit = discogs.lookup(artist_variants, clean_title)
                 if dg_hit:
                     hit_sources.append("discogs")
-                    source_hits["discogs"] += 1
+                    local_hits["discogs"] += 1
                     if not date and dg_hit.get("date"):
                         date = dg_hit["date"]
                     if not cover_url and dg_hit.get("cover_url"):
                         cover_url = dg_hit["cover_url"]
                         cover_source = "discogs"
                     for st in dg_hit.get("styles") or []:
-                        add_tag(path_str, weighted_tags, st, 25, "discogs_style", "Genres")
+                        record_tag(pending_tags, weighted_tags, st, 25, "discogs_style", "Genres")
                     for gn in dg_hit.get("genres") or []:
-                        add_tag(path_str, weighted_tags, gn, 12, "discogs_genre", "Genres")
+                        record_tag(pending_tags, weighted_tags, gn, 12, "discogs_genre", "Genres")
+
+            # --- 2–4b. VocaDB/UtaiteDB/TouhouDB fallback only if still zero tags ---
+            if not voca_tried and (args.force_all_sources or len(weighted_tags) == 0):
+                run_vocadb_pass(include_song=True)
+                run_utaitedb_pass(include_song=True)
+            if not touhou_tried and (args.force_all_sources or len(weighted_tags) == 0):
+                run_touhoudb_pass()
 
             # --- 9. iTunes fallback ---
             if itunes and (args.force_all_sources or not cover_url or not date or len(weighted_tags) < 1):
                 it_hit = itunes.lookup(artist_variants, clean_title, duration)
                 if it_hit:
                     hit_sources.append("itunes")
-                    source_hits["itunes"] += 1
+                    local_hits["itunes"] += 1
                     if not date and it_hit.get("date"):
                         date = it_hit["date"]
                     if not cover_url and it_hit.get("cover_url"):
                         cover_url = it_hit["cover_url"]
                         cover_source = "itunes"
                     if it_hit.get("genre"):
-                        add_tag(path_str, weighted_tags, it_hit["genre"], 8, "itunes", "Genres")
+                        record_tag(pending_tags, weighted_tags, it_hit["genre"], 8, "itunes", "Genres")
 
             # --- 10. Wikidata fallback ---
             if wikidata and artist_variants and (args.force_all_sources or len(weighted_tags) < 2):
-                wd_genres = get_artist_cache(conn, artist_key, "wikidata")
-                if wd_genres is None:
-                    wd_genres = wikidata.lookup_artist_genres(
-                        artist_variants, wikidata_qid=wikidata_qid, mbid_artist=mbid_art
-                    )
-                    set_artist_cache(conn, artist_key, "wikidata", primary_artist, wd_genres)
+                with get_key_lock(f"wikidata:{artist_key}"):
+                    wd_genres = db_get_artist_cache(artist_key, "wikidata")
+                    if wd_genres is None:
+                        wd_genres = wikidata.lookup_artist_genres(
+                            artist_variants, wikidata_qid=wikidata_qid, mbid_artist=mbid_art
+                        )
+                        db_set_artist_cache(artist_key, "wikidata", primary_artist, wd_genres)
                 if wd_genres:
                     hit_sources.append("wikidata")
-                    source_hits["wikidata"] += 1
+                    local_hits["wikidata"] += 1
                     for g in wd_genres:
-                        add_tag(path_str, weighted_tags, g, 12, "wikidata", "Genres")
+                        record_tag(pending_tags, weighted_tags, g, 12, "wikidata", "Genres")
 
-            # Recompute best genre if missing (or overwriting).
             if (args.overwrite or not genre) and weighted_tags:
                 candidate = pick_primary_genre(weighted_tags)
                 if candidate:
                     genre = candidate
 
-            # Download cover bytes only when writing tags into audio files.
             cover_bytes: bytes | None = None
             if write_tags and not args.skip_covers and cover_url and (args.overwrite or not meta["has_cover"]):
                 cover_bytes, cover_mime = download_image(cover_url, cover_limiter)
                 if not cover_bytes and cover_source != "caa":
-                    # Fallback to CAA if primary URL failed.
                     for rel_id in (caa_rel_mbid, mbid_rel):
                         if rel_id:
                             alt_url = f"{CAA_URL}/{rel_id}/front-500"
@@ -2129,33 +2269,69 @@ def main() -> None:
                     cover_mime=cover_mime,
                     overwrite=args.overwrite,
                 )
+
+            sources_done = sorted(set(hit_sources) | {"cascade_v2"})
+            ts = now_iso()
+            with db_lock:
+                conn.execute(
+                    """
+                    INSERT INTO tracks(path, artist, title, album, duration, date, genre, cover_embedded, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(path) DO UPDATE SET
+                      artist = excluded.artist,
+                      title = excluded.title,
+                      album = excluded.album,
+                      duration = excluded.duration,
+                      updated_at = excluded.updated_at
+                    """,
+                    (path_str, artist, title_raw, meta["album"], duration, date, genre, int(cover_done), ts),
+                )
+                for clean, w, src_name, cat in pending_tags:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO track_tags(track_path, tag, weight, source, category) VALUES (?, ?, ?, ?, ?)",
+                        (path_str, clean, w, src_name, cat),
+                    )
+                for sim_owner, sim_src, rel_list in pending_sim_artists:
+                    store_similar_artists(conn, sim_owner, sim_src, rel_list)
+                for sim_a, sim_t, score in pending_sim_tracks:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO similar_tracks(track_path, similar_artist, similar_title, source, match_score) "
+                        "VALUES (?, ?, ?, 'listenbrainz', ?)",
+                        (path_str, sim_a, sim_t, score),
+                    )
+                conn.execute(
+                    """
+                    UPDATE tracks SET
+                      date = ?, genre = ?, mbid_recording = ?, mbid_release = ?, mbid_artist = ?,
+                      deezer_track_id = ?, deezer_artist_id = ?, vocadb_song_id = ?,
+                      cover_url = ?, cover_mime = ?, cover_source = ?, cover_embedded = ?,
+                      sources_done_json = ?, tags_written = ?, updated_at = ?, error = NULL
+                    WHERE path = ?
+                    """,
+                    (
+                        date, genre, mbid_rec, mbid_rel, mbid_art,
+                        dz_track_id, dz_artist_id, voca_song_id,
+                        cover_url, cover_mime, cover_source, int(cover_done or (bool(cover_bytes) and did_write)),
+                        json.dumps(sources_done, ensure_ascii=False),
+                        int(bool(did_write or (existing and existing["tags_written"]))),
+                        ts, path_str,
+                    ),
+                )
+                conn.commit()
+
+            with stats_lock:
+                processed += 1
                 if did_write:
                     written_count += 1
                 if cover_bytes and did_write:
-                    cover_done = True
                     covers_embedded += 1
+                source_hits.update(local_hits)
+                p_now = processed
+                elapsed = max(time.monotonic() - started_at, 0.001)
+                rate = p_now / elapsed
+                eta_min = ((total_pending - p_now) / rate) / 60.0 if rate > 0 else 0.0
+                pct = 100.0 * p_now / max(total_pending, 1)
 
-            sources_done = sorted(set(hit_sources) | {"cascade_v2"})
-            conn.execute(
-                """
-                UPDATE tracks SET
-                  date = ?, genre = ?, mbid_recording = ?, mbid_release = ?, mbid_artist = ?,
-                  deezer_track_id = ?, deezer_artist_id = ?, vocadb_song_id = ?,
-                  cover_url = ?, cover_mime = ?, cover_source = ?, cover_embedded = ?,
-                  sources_done_json = ?, tags_written = ?, updated_at = ?, error = NULL
-                WHERE path = ?
-                """,
-                (
-                    date, genre, mbid_rec, mbid_rel, mbid_art,
-                    dz_track_id, dz_artist_id, voca_song_id,
-                    cover_url, cover_mime, cover_source, int(cover_done),
-                    json.dumps(sources_done, ensure_ascii=False),
-                    int(bool(did_write or (existing and existing["tags_written"]))),
-                    now_iso(), path_str,
-                ),
-            )
-            conn.commit()
-            processed += 1
             bits = []
             if genre:
                 bits.append(f"genre={genre}")
@@ -2166,25 +2342,46 @@ def main() -> None:
             if weighted_tags:
                 bits.append(f"tags={len(weighted_tags)}")
             src_str = "+".join(dict.fromkeys(hit_sources)) or "miss"
-            print(f"[{processed:02d}] {artist} — {title_raw} | {src_str} | {', '.join(bits) or 'no new data'}", flush=True)
-        except KeyboardInterrupt:
-            conn.commit()
-            print("\nОстановлено пользователем. Прогресс сохранён в SQLite.")
-            break
-        except Exception as exc:
-            conn.execute(
-                "INSERT INTO tracks(path, error, updated_at) VALUES (?, ?, ?) "
-                "ON CONFLICT(path) DO UPDATE SET error = excluded.error, updated_at = excluded.updated_at",
-                (path_str, str(exc), now_iso()),
+            emit(
+                f"[{p_now}/{total_pending} {pct:.1f}% | {rate:.2f} trk/s | ETA {eta_min:.0f}m] "
+                f"{artist} — {title_raw} | {src_str} | {', '.join(bits) or 'no new data'}"
             )
-            conn.commit()
-            print(f"[ERR] {path.name}: {exc}", file=sys.stderr)
-            processed += 1
+        except Exception as exc:
+            with db_lock:
+                conn.execute(
+                    "INSERT INTO tracks(path, error, updated_at) VALUES (?, ?, ?) "
+                    "ON CONFLICT(path) DO UPDATE SET error = excluded.error, updated_at = excluded.updated_at",
+                    (path_str, str(exc), now_iso()),
+                )
+                conn.commit()
+            with stats_lock:
+                processed += 1
+                errors_count += 1
+            emit(f"[ERR] {path.name}: {exc}", err=True)
 
-    print(f"\nГотово. Обработано: {processed}, обновлено файлов: {written_count}, вшито обложек: {covers_embedded}.")
+    try:
+        if workers == 1:
+            for item in pending:
+                process_one(item)
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [pool.submit(process_one, item) for item in pending]
+                for fut in as_completed(futures):
+                    fut.result()
+    except KeyboardInterrupt:
+        stop_event.set()
+        emit("\nОстановлено пользователем. Прогресс сохранён в SQLite.")
+
+    elapsed_total = max(time.monotonic() - started_at, 0.001)
+    emit(
+        f"\nГотово за {elapsed_total / 60.0:.1f} мин. Обработано: {processed}/{total_pending}, "
+        f"ошибок: {errors_count}, обновлено файлов: {written_count}, вшито обложек: {covers_embedded}."
+    )
     if source_hits:
-        print("Срабатывания источников:", ", ".join(f"{k}={v}" for k, v in source_hits.most_common()))
+        emit("Срабатывания источников: " + ", ".join(f"{k}={v}" for k, v in source_hits.most_common()))
     print_stats(conn)
+    if log_fh is not None:
+        log_fh.close()
     conn.close()
 
 
