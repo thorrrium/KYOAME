@@ -39,6 +39,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
+import io
 import json
 import os
 import re
@@ -113,6 +115,33 @@ NOISE_TAGS = {
     "tv size", "human vocalist", "utau", "synthv", "synthesizer v", "cevio",
     "hall of fame", "hall of legend", "legendary", "mythical", "original song",
     "arranged", "arrangement", "explicit", "clean", "lyrics", "subbed",
+    "covers", "russian covers", "image song", "sport", "kids",
+    "한국어", "日本語", "プロセカ", "学園アイドルマスター", "神椿市協奏中。", "夜好性", "伝説のrinマスター",
+}
+
+# Canonical aliases for localized / noisy / inconsistent genre labels.
+GENRE_ALIASES: dict[str, str] = {
+    "aziatische muziek": "Asian Music",
+    "klassiek": "Classical",
+    "films/games": "Soundtrack",
+    "soundtracks": "Soundtrack",
+    "pop music": "Pop",
+    "rock music": "Rock",
+    "панк-рок": "Punk Rock",
+    "drum n bass": "Drum and Bass",
+    "drum and bass": "Drum and Bass",
+    "j-pop": "J-Pop",
+    "j-rock": "J-Rock",
+    "dance-pop": "Dance-Pop",
+    "synth-pop": "Synth-Pop",
+    "rap/hip hop": "Hip-Hop",
+    "hip hop": "Hip-Hop",
+    "indie rock/rock pop": "Indie Rock",
+    "electro pop/electro rock": "Electropop",
+    "indie pop/folk": "Indie Folk",
+    "chanson in russian": "Russian Chanson",
+    "chanson française": "Chanson",
+    "chill out/trip-hop/lounge": "Trip-Hop",
 }
 
 # VocaDB / UtaiteDB / TouhouDB categories that are NOT genres.
@@ -125,8 +154,9 @@ VOCADB_SKIP_CATEGORIES = {
 BROAD_GENRES = {
     "pop", "rock", "electronic", "alternative", "metal", "music", "asian music",
     "world", "soundtrack", "singer/songwriter", "anime", "films/games", "games",
-    "film", "stage & screen", "video game", "j-pop", "j-rock", "russian",
+    "film", "film scores", "stage & screen", "video game", "j-pop", "j-rock", "russian",
     "vocaloid", "utaite", "doujin", "japanese", "indie rock", "pop/rock",
+    "virtual youtuber", "vtuber",
 }
 
 # Source weight boosts for pick_primary_genre.
@@ -389,14 +419,28 @@ def pick_primary_genre(weighted_tags: list[tuple[str, int, str, str]]) -> str | 
     display: dict[str, str] = {}
     for tag, weight, source, category in weighted_tags:
         clean = (tag or "").strip()
-        low = clean.lower()
+        if not clean or len(clean) < 2:
+            continue
+        # Skip CJK/Hangul tags for the embedded primary GENRE (kept intact in track_tags).
+        if CJK_RE.search(clean):
+            continue
+        low_raw = clean.lower()
         cat_low = (category or "").strip().lower()
-        if not clean or len(clean) < 2 or low in NOISE_TAGS:
+        if low_raw in NOISE_TAGS:
             continue
         if cat_low and cat_low in VOCADB_SKIP_CATEGORIES:
             continue
-        if re.fullmatch(r"[\d\s\-_/]+", low):
+        if re.fullmatch(r"[\d\s\-_/]+", low_raw):
             continue
+        # Canonicalize aliases (e.g. Dutch Deezer labels, inconsistent casing/slashes).
+        aliased = GENRE_ALIASES.get(low_raw)
+        if aliased is not None:
+            clean = aliased
+            low = aliased.lower()
+            if low in NOISE_TAGS:
+                continue
+        else:
+            low = low_raw
         boost = SOURCE_BOOST.get(source, 0.9)
         if cat_low == "genres":
             boost *= 1.35
@@ -410,7 +454,7 @@ def pick_primary_genre(weighted_tags: list[tuple[str, int, str, str]]) -> str | 
         score = max(1, min(int(weight or 1), 100)) * boost * specificity
         ranked[low] = ranked.get(low, 0.0) + score
         if low not in display:
-            display[low] = clean.title() if clean.islower() else clean
+            display[low] = aliased if aliased is not None else (clean.title() if clean.islower() else clean)
 
     if not ranked:
         return None
@@ -1528,6 +1572,40 @@ def read_local_tags(
     return info
 
 
+def normalize_cover_image(
+    raw_bytes: bytes,
+    max_dim: int = 600,
+    quality: int = 86,
+) -> tuple[bytes, str, int, int] | None:
+    """Resize/convert cover bytes to baseline RGB JPEG <= max_dim via Pillow."""
+    if not raw_bytes or len(raw_bytes) < 512:
+        return None
+    try:
+        from PIL import Image  # type: ignore
+
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            if img.mode in ("RGBA", "LA", "P"):
+                bg = Image.new("RGB", img.size, (0, 0, 0))
+                rgba = img.convert("RGBA")
+                bg.paste(rgba, mask=rgba.split()[-1])
+                rgb = bg
+            elif img.mode != "RGB":
+                rgb = img.convert("RGB")
+            else:
+                rgb = img
+            if max_dim > 0 and (rgb.width > max_dim or rgb.height > max_dim):
+                rgb.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+            out = io.BytesIO()
+            rgb.save(out, format="JPEG", quality=quality, optimize=True)
+            return out.getvalue(), "image/jpeg", rgb.width, rgb.height
+    except Exception:
+        if raw_bytes.startswith(b"\xff\xd8\xff"):
+            return raw_bytes, "image/jpeg", 0, 0
+        if raw_bytes.startswith(b"\x89PNG"):
+            return raw_bytes, "image/png", 0, 0
+        return None
+
+
 def write_base_tags(
     path: Path,
     m: dict[str, Any],
@@ -1536,27 +1614,40 @@ def write_base_tags(
     genre: str | None,
     cover_bytes: bytes | None,
     cover_mime: str | None,
+    cover_width: int = 0,
+    cover_height: int = 0,
     overwrite: bool,
+    stats_out: dict[str, int] | None = None,
 ) -> bool:
     """Write date, genre, and optional cover art into the audio file. Returns True if modified."""
     ext = path.suffix.lower()
     changed = False
 
+    def mark(field: str) -> None:
+        nonlocal changed
+        changed = True
+        if stats_out is not None:
+            stats_out[field] = stats_out.get(field, 0) + 1
+
     if ext == ".opus":
         audio = m["OggOpus"](str(path))
         if date and (overwrite or not audio.get("date")):
             audio["date"] = [date]
-            changed = True
+            mark("date")
         if genre and (overwrite or not audio.get("genre")):
             audio["genre"] = [genre]
-            changed = True
+            mark("genre")
         if cover_bytes and (overwrite or not audio.get("metadata_block_picture")):
             pic = m["Picture"]()
             pic.type = 3
             pic.mime = cover_mime or "image/jpeg"
+            if cover_width > 0 and cover_height > 0:
+                pic.width = cover_width
+                pic.height = cover_height
+                pic.depth = 24
             pic.data = cover_bytes
             audio["metadata_block_picture"] = [base64.b64encode(pic.write()).decode("ascii")]
-            changed = True
+            mark("cover")
         if changed:
             audio.save()
         return changed
@@ -1565,19 +1656,23 @@ def write_base_tags(
         audio = m["FLAC"](str(path))
         if date and (overwrite or not audio.get("date")):
             audio["date"] = [date]
-            changed = True
+            mark("date")
         if genre and (overwrite or not audio.get("genre")):
             audio["genre"] = [genre]
-            changed = True
+            mark("genre")
         if cover_bytes and (overwrite or not audio.pictures):
             pic = m["Picture"]()
             pic.type = 3
             pic.mime = cover_mime or "image/jpeg"
+            if cover_width > 0 and cover_height > 0:
+                pic.width = cover_width
+                pic.height = cover_height
+                pic.depth = 24
             pic.data = cover_bytes
             if overwrite:
                 audio.clear_pictures()
             audio.add_picture(pic)
-            changed = True
+            mark("cover")
         if changed:
             audio.save()
         return changed
@@ -1589,15 +1684,15 @@ def write_base_tags(
             id3 = m["ID3"]()
         if date and (overwrite or "TDRC" not in id3):
             id3.add(m["TDRC"](encoding=3, text=date))
-            changed = True
+            mark("date")
         if genre and (overwrite or "TCON" not in id3):
             id3.add(m["TCON"](encoding=3, text=genre))
-            changed = True
+            mark("genre")
         if cover_bytes and (overwrite or not any(k.startswith("APIC") for k in id3.keys())):
             if overwrite:
                 id3.delall("APIC")
             id3.add(m["APIC"](encoding=3, mime=cover_mime or "image/jpeg", type=3, desc="Cover", data=cover_bytes))
-            changed = True
+            mark("cover")
         if changed:
             id3.save(str(path))
         return changed
@@ -1606,19 +1701,270 @@ def write_base_tags(
         audio = m["MP4"](str(path))
         if date and (overwrite or not audio.get("\xa9day")):
             audio["\xa9day"] = [date]
-            changed = True
+            mark("date")
         if genre and (overwrite or not audio.get("\xa9gen")):
             audio["\xa9gen"] = [genre]
-            changed = True
+            mark("genre")
         if cover_bytes and (overwrite or not audio.get("covr")):
             fmt = m["MP4Cover"].FORMAT_PNG if cover_mime == "image/png" else m["MP4Cover"].FORMAT_JPEG
             audio["covr"] = [m["MP4Cover"](cover_bytes, imageformat=fmt)]
-            changed = True
+            mark("cover")
         if changed:
             audio.save()
         return changed
 
     return False
+
+
+def recompute_genres_in_db(conn: sqlite3.Connection) -> None:
+    """Recompute tracks.genre from existing track_tags offline with GENRE_ALIASES & noise cleanup."""
+    before_rows = conn.execute("SELECT path, genre FROM tracks").fetchall()
+    before_counts: Counter[str] = Counter((r["genre"] or "") for r in before_rows if (r["genre"] or "").strip())
+
+    tags_by_path: dict[str, list[tuple[str, int, str, str]]] = {}
+    for row in conn.execute("SELECT track_path, tag, weight, source, category FROM track_tags"):
+        tags_by_path.setdefault(row["track_path"], []).append(
+            (row["tag"], int(row["weight"]), row["source"], row["category"])
+        )
+
+    changed = 0
+    updates: list[tuple[str | None, str]] = []
+    for r in before_rows:
+        p = r["path"]
+        old_g = (r["genre"] or "").strip() or None
+        t_list = tags_by_path.get(p) or []
+        new_g = pick_primary_genre(t_list) if t_list else None
+        if new_g != old_g:
+            changed += 1
+            updates.append((new_g, p))
+
+    if updates:
+        conn.executemany("UPDATE tracks SET genre = ? WHERE path = ?", updates)
+        conn.commit()
+
+    after_rows = conn.execute("SELECT genre FROM tracks WHERE genre IS NOT NULL AND genre != ''").fetchall()
+    after_counts: Counter[str] = Counter(r["genre"] for r in after_rows)
+    cjk_after = sum(c for g, c in after_counts.items() if CJK_RE.search(g))
+
+    print(f"Пересчитано жанров в базе: {len(before_rows)} треков | изменено: {changed}")
+    print(f"  Всего с жанром: {len(after_rows)} / {len(before_rows)} (было {sum(before_counts.values())})")
+    print(f"  Aziatische Muziek: {before_counts.get('Aziatische Muziek', 0)} → {after_counts.get('Aziatische Muziek', 0)}")
+    print(f"  Klassiek:          {before_counts.get('Klassiek', 0)} → {after_counts.get('Klassiek', 0)}")
+    print(f"  Films/Games:       {before_counts.get('Films/Games', 0)} → {after_counts.get('Films/Games', 0)}")
+    print(f"  Covers (как жанр): {before_counts.get('Covers', 0)} → {after_counts.get('Covers', 0)}")
+    print(f"  CJK в genre:       {sum(c for g, c in before_counts.items() if CJK_RE.search(g))} → {cjk_after}")
+    print("\n--- Топ-25 жанров после очистки ---")
+    for g, c in after_counts.most_common(25):
+        print(f"  {g:30s} {c}")
+
+
+def embed_from_db(
+    conn: sqlite3.Connection,
+    m: dict[str, Any],
+    *,
+    cover_cache_dir: Path,
+    cover_max_dim: int,
+    skip_covers: bool,
+    overwrite: bool,
+    limit: int,
+    workers: int,
+    emit,
+) -> None:
+    """Download unique covers (cached) and embed date/genre/cover from SQLite into audio files."""
+    rows = conn.execute(
+        """
+        SELECT path, date, genre, mbid_release, cover_url, cover_source, cover_embedded, tags_written
+        FROM tracks
+        WHERE (? OR tags_written = 0)
+          AND (
+            (date IS NOT NULL AND date != '')
+            OR (genre IS NOT NULL AND genre != '')
+            OR (cover_url IS NOT NULL AND cover_url != '')
+          )
+        ORDER BY path
+        """,
+        (1 if overwrite else 0,),
+    ).fetchall()
+    if limit > 0:
+        rows = rows[:limit]
+    total = len(rows)
+    if total == 0:
+        emit("Нет треков для вшивания тегов/обложек.")
+        return
+
+    cover_cache_dir.mkdir(parents=True, exist_ok=True)
+    # Build unique cover URLs to download once.
+    url_to_info: dict[str, tuple[Path, str]] = {}
+    if not skip_covers:
+        for r in rows:
+            u = (r["cover_url"] or "").strip()
+            if not u or (not overwrite and r["cover_embedded"]):
+                continue
+            if u not in url_to_info:
+                digest = hashlib.sha1(u.encode("utf-8")).hexdigest()
+                url_to_info[u] = (cover_cache_dir / f"{digest}.jpg", (r["cover_source"] or "").strip())
+
+    dl_workers = max(1, min(workers, 12))
+    dl_ok = 0
+    dl_cached = 0
+    dl_fail = 0
+    dl_lock = threading.Lock()
+    cdn_limiter = RateLimiter(0.05)
+    caa_limiter = RateLimiter(0.9)
+
+    def fetch_cover_to_cache(url: str, cache_path: Path, src_hint: str) -> None:
+        nonlocal dl_ok, dl_cached, dl_fail
+        if cache_path.is_file() and cache_path.stat().st_size > 512:
+            with dl_lock:
+                dl_cached += 1
+            return
+        lim = caa_limiter if (src_hint == "caa" or "coverartarchive.org" in url) else cdn_limiter
+        raw, _ = download_image(url, lim)
+        norm = normalize_cover_image(raw, max_dim=cover_max_dim) if raw else None
+        if norm:
+            jpeg_bytes, _, _, _ = norm
+            tmp = cache_path.with_suffix(".tmp")
+            tmp.write_bytes(jpeg_bytes)
+            tmp.replace(cache_path)
+            with dl_lock:
+                dl_ok += 1
+        else:
+            with dl_lock:
+                dl_fail += 1
+
+    if url_to_info:
+        emit(
+            f"Подготовка обложек: {len(url_to_info)} уникальных URL "
+            f"(макс. {cover_max_dim}×{cover_max_dim} JPEG, потоков: {dl_workers})..."
+        )
+        t_dl = time.monotonic()
+        done_dl = 0
+        with ThreadPoolExecutor(max_workers=dl_workers) as pool:
+            futs = [pool.submit(fetch_cover_to_cache, u, cp, sh) for u, (cp, sh) in url_to_info.items()]
+            for fut in as_completed(futs):
+                fut.result()
+                done_dl += 1
+                if done_dl % 250 == 0 or done_dl == len(url_to_info):
+                    elapsed = max(time.monotonic() - t_dl, 0.001)
+                    rate = done_dl / elapsed
+                    eta_s = (len(url_to_info) - done_dl) / rate if rate > 0 else 0.0
+                    emit(
+                        f"  [обложки {done_dl}/{len(url_to_info)} | {rate:.1f} шт/с | ETA {eta_s / 60.0:.1f}м] "
+                        f"скачано={dl_ok}, кеш={dl_cached}, сбоев={dl_fail}"
+                    )
+
+    emit(f"Вшивание тегов и обложек в {total} файлов (overwrite={overwrite})...")
+    t_wr = time.monotonic()
+    updated_files = 0
+    dates_written = 0
+    genres_written = 0
+    covers_written = 0
+    missing_files = 0
+    write_errors = 0
+    fallback_dl_ok = 0
+    step = 1 if total <= 25 else 50
+
+    for idx, r in enumerate(rows, 1):
+        p_str = r["path"]
+        p = Path(p_str)
+        if not p.is_file():
+            missing_files += 1
+            continue
+        date = extract_date(r["date"])
+        genre = (r["genre"] or "").strip() or None
+        cover_bytes: bytes | None = None
+        cover_mime: str | None = None
+        cw = ch = 0
+        cover_done = bool(r["cover_embedded"])
+        cover_url = (r["cover_url"] or "").strip() or None
+        cover_source = (r["cover_source"] or "").strip() or None
+
+        if not skip_covers and (overwrite or not cover_done):
+            if cover_url and cover_url in url_to_info:
+                cp = url_to_info[cover_url][0]
+                if cp.is_file() and cp.stat().st_size > 512:
+                    cover_bytes = cp.read_bytes()
+                    cover_mime = "image/jpeg"
+                    try:
+                        from PIL import Image  # type: ignore
+
+                        with Image.open(io.BytesIO(cover_bytes)) as im:
+                            cw, ch = im.size
+                    except Exception:
+                        pass
+            # Fallback to Cover Art Archive if primary URL failed to download.
+            if not cover_bytes and cover_source != "caa" and r["mbid_release"]:
+                alt_url = f"{CAA_URL}/{r['mbid_release']}/front-500"
+                raw_alt, _ = download_image(alt_url, caa_limiter)
+                norm_alt = normalize_cover_image(raw_alt, max_dim=cover_max_dim) if raw_alt else None
+                if norm_alt:
+                    cover_bytes, cover_mime, cw, ch = norm_alt
+                    cover_url = alt_url
+                    cover_source = "caa"
+                    fallback_dl_ok += 1
+
+        f_stats: dict[str, int] = {}
+        try:
+            did_write = write_base_tags(
+                p,
+                m,
+                date=date,
+                genre=genre,
+                cover_bytes=cover_bytes,
+                cover_mime=cover_mime,
+                cover_width=cw,
+                cover_height=ch,
+                overwrite=overwrite,
+                stats_out=f_stats,
+            )
+            if did_write:
+                updated_files += 1
+            dates_written += f_stats.get("date", 0)
+            genres_written += f_stats.get("genre", 0)
+            if f_stats.get("cover", 0):
+                covers_written += 1
+                cover_done = True
+            conn.execute(
+                """
+                UPDATE tracks SET
+                  cover_url = ?, cover_source = ?, cover_mime = COALESCE(?, cover_mime),
+                  cover_embedded = ?, tags_written = 1, updated_at = ?, error = NULL
+                WHERE path = ?
+                """,
+                (
+                    cover_url,
+                    cover_source,
+                    cover_mime if f_stats.get("cover", 0) else None,
+                    int(cover_done),
+                    now_iso(),
+                    p_str,
+                ),
+            )
+        except Exception as exc:
+            write_errors += 1
+            conn.execute(
+                "UPDATE tracks SET error = ?, updated_at = ? WHERE path = ?",
+                (f"embed: {exc}", now_iso(), p_str),
+            )
+            emit(f"[ERR] {p.name}: {exc}", err=True)
+
+        if idx % 50 == 0 or idx == total:
+            conn.commit()
+        if idx % step == 0 or idx == total:
+            elapsed = max(time.monotonic() - t_wr, 0.001)
+            rate = idx / elapsed
+            eta_s = (total - idx) / rate if rate > 0 else 0.0
+            emit(
+                f"  [вшивание {idx}/{total} {100.0 * idx / total:.1f}% | {rate:.1f} ф/с | ETA {eta_s / 60.0:.1f}м] "
+                f"обновлено={updated_files}, дат={dates_written}, жанров={genres_written}, обложек={covers_written}, ошибок={write_errors}"
+            )
+
+    conn.commit()
+    emit(
+        f"\nГотово! Обработано: {total} | изменено файлов: {updated_files} | "
+        f"вшито дат: {dates_written} | жанров: {genres_written} | обложек: {covers_written} "
+        f"(CAA fallback: {fallback_dl_ok}) | пропущено (нет файла): {missing_files} | ошибок записи: {write_errors} | сбоев обложек: {dl_fail}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1747,6 +2093,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--sample-diverse", action="store_true", help="Выбрать разные нишевые артисты для показательного теста")
     p.add_argument("--init-db-only", action="store_true", help="Только создать схему SQLite и выйти")
     p.add_argument("--stats", action="store_true", help="Показать статистику уже заполненной SQLite-базы и выйти")
+    p.add_argument("--recompute-genres", action="store_true", help="Офлайн пересчитать tracks.genre из track_tags с очисткой")
+    p.add_argument("--embed-from-db", action="store_true", help="Вшить date, genre и обложки из готовой SQLite-базы в аудиофайлы")
+    p.add_argument("--cover-max-dim", type=int, default=600, help="Максимальный размер стороны JPEG-обложки при вшивании (по умолчанию 600)")
+    p.add_argument("--cover-cache", type=Path, default=Path("target/music-export/cover-cache"), help="Папка кеша скачанных обложек")
     return p.parse_args()
 
 
@@ -1769,6 +2119,46 @@ def main() -> None:
 
     if args.stats:
         print_stats(conn)
+        conn.close()
+        return
+
+    if args.recompute_genres:
+        recompute_genres_in_db(conn)
+        conn.close()
+        return
+
+    if args.embed_from_db:
+        m_emb = import_mutagen()
+        if m_emb is None:
+            print("Ошибка: для --embed-from-db нужна библиотека mutagen (pip install mutagen).", file=sys.stderr)
+            conn.close()
+            raise SystemExit(1)
+        log_lock_e = threading.Lock()
+        log_fh_e = None
+        if args.log_file:
+            args.log_file.parent.mkdir(parents=True, exist_ok=True)
+            log_fh_e = args.log_file.open("a", encoding="utf-8", buffering=1)
+
+        def emit_e(msg: str, *, err: bool = False) -> None:
+            with log_lock_e:
+                print(msg, file=sys.stderr if err else sys.stdout, flush=True)
+                if log_fh_e is not None:
+                    log_fh_e.write(msg + "\n")
+                    log_fh_e.flush()
+
+        embed_from_db(
+            conn,
+            m_emb,
+            cover_cache_dir=args.cover_cache,
+            cover_max_dim=max(100, int(args.cover_max_dim or 600)),
+            skip_covers=bool(args.skip_covers),
+            overwrite=bool(args.overwrite),
+            limit=int(args.limit or 0),
+            workers=max(1, min(int(args.workers or 8), 12)),
+            emit=emit_e,
+        )
+        if log_fh_e is not None:
+            log_fh_e.close()
         conn.close()
         return
 
