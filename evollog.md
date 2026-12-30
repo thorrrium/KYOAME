@@ -329,3 +329,9 @@ SHUF при включении и при запуске с сохранённы�
 - **Чистка и тесты:** убраны временные `#[allow(dead_code)]` в `db.rs` и `lyrics.rs`, добавлен `lyrics_view.rs` в проверку шрифтов `stage_five_strings` и в карту `AGENTS.md`. `src/audio/` не изменялся.
 
 Прошли `cargo clippy --locked --all-targets -- -D warnings`, `cargo clippy --locked --all-targets --features portable -- -D warnings`, `cargo test --locked -- --test-threads=1` (`39 + 60 = 99 passed, 0 failed, 2 ignored`, включая `stage_five_strings`, тест разделённого режима «В фокусе» и 3 теста `lyrics_view`). Пересобраны `target/desktop/KYOAME.exe`, `target/desktop/PSLSVT-SND.exe` и `target/portable/KYOAME-Portable.exe`.
+
+### `0742cf7` — 30 декабря 2026 — фикс вертикальной вёрстки текста песен в режиме «В фокусе»
+
+По скриншоту владельца исправили баг наследования направления раскладки: в `src/ui/player/focus_page.rs` правая рамка текста лежала напрямую внутри `ui.horizontal_top` / `ui.horizontal`, из-за чего заголовок и строки выстраивались в один ряд слева направо. Обернули правую и узкую панели в `allocate_ui_with_layout(..., Layout::top_down(Align::Min))` и `ui.vertical(...)`, выровняли левую колонку по высоте, а внутри `src/ui/player/lyrics_view.rs` принудительно зафиксировали вертикальный `ui.vertical(...)` в корне панели и в обоих `ScrollArea`, ограничили разделительную линию границами `available_rect_before_wrap()`, укрупнили шрифты режима «В фокусе» (`26/19/18`) и добавили регрессионный тест `synced_lyrics_stack_vertically_even_inside_horizontal_parent`. `src/audio/` не изменялся.
+
+Прошли `cargo clippy --locked --all-targets -- -D warnings`, `cargo clippy --locked --all-targets --features portable -- -D warnings`, `cargo test --locked -- --test-threads=1` (`39 + 61 = 100 passed, 0 failed, 2 ignored`). Пересобраны `target/desktop/KYOAME.exe`, `target/desktop/PSLSVT-SND.exe` и `target/portable/KYOAME-Portable.exe`.
