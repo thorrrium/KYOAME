@@ -21,6 +21,7 @@ mod eq;
 mod focus_page;
 mod home_page;
 mod layout;
+mod lyrics_view;
 mod optics_settings;
 mod queue_edit;
 mod settings_page;

@@ -58,6 +58,7 @@ fn stage_five_coverage() -> (usize, BTreeSet<char>) {
         include_str!("../ui/player/layout.rs"),
         include_str!("../ui/player/home_page.rs"),
         include_str!("../ui/player/focus_page.rs"),
+        include_str!("../ui/player/lyrics_view.rs"),
         include_str!("../ui/player/wave.rs"),
         include_str!("../ui/player/anim.rs"),
         include_str!("../ui/player/settings_page.rs"),

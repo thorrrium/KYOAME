@@ -127,15 +127,11 @@ pub fn stats(db_path: &Path) -> LyricsStats {
         .unwrap_or_default()
 }
 
-// Used by the upcoming lyrics viewer UI.
-#[allow(dead_code)]
 pub fn load_cached(db_path: &Path, path: &Path) -> Option<LyricsRecord> {
     let conn = db::open(db_path).ok()?;
     db::load_lyrics(&conn, path).ok()?
 }
 
-// Used by the upcoming lyrics viewer UI.
-#[allow(dead_code)]
 pub fn fetch_single(
     db_path: &Path,
     target: &LyricsTarget,

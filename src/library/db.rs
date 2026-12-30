@@ -697,8 +697,6 @@ pub(super) fn upsert_lyrics(db: &Connection, rec: &super::lyrics::LyricsRecord) 
     Ok(())
 }
 
-// Used by the upcoming lyrics viewer UI (and lyrics tests).
-#[allow(dead_code)]
 pub(super) fn load_lyrics(db: &Connection, path: &Path) -> Result<Option<super::lyrics::LyricsRecord>> {
     let record = db
         .query_row(

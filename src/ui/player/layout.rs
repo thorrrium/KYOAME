@@ -68,6 +68,7 @@ pub(super) struct Layout {
     search: String,
     pub(super) catalog: catalog::CatalogUi,
     pub(super) home_cache: super::home_page::HomeCache,
+    pub(super) lyrics_view: super::lyrics_view::LyricsViewState,
     pub(super) transition: super::anim::ViewTransition,
     mute_restore: Option<f32>,
     volume_osd_until: Option<Instant>,
@@ -125,6 +126,14 @@ impl Player {
             .copied()
             .unwrap_or(PALETTES[0]);
         self.prepare_cover(&ctx, p);
+        let cur_path = self.state.queue.get(self.state.track).cloned();
+        let cur_target = self.current_lyrics_target();
+        self.layout
+            .lyrics_view
+            .sync_track(cur_path.as_deref(), cur_target);
+        if self.layout.lyrics_view.is_loading() {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
 
         let screen = ui.max_rect();
         if self.layout.focus {
@@ -554,6 +563,15 @@ impl Player {
                     }
                 }
                 Key::F11 => self.toggle_focus(),
+                Key::T => {
+                    if self.layout.focus || self.layout.now {
+                        self.layout.lyrics_view.open = !self.layout.lyrics_view.open;
+                    } else if !self.state.queue.is_empty() {
+                        self.layout.now = true;
+                        self.layout.settings = false;
+                        self.layout.lyrics_view.open = true;
+                    }
+                }
                 Key::Space => {
                     ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Space));
                     self.set_playing(!self.playing);
@@ -1015,6 +1033,25 @@ impl Player {
             });
     }
 
+    pub(super) fn current_lyrics_target(&self) -> Option<crate::library::lyrics::LyricsTarget> {
+        let path = self.state.queue.get(self.state.track)?;
+        let meta = self.catalog.track(path);
+        let title = meta.map_or_else(
+            || crate::library::title_from_path(path).into_owned(),
+            |m| m.title.clone(),
+        );
+        let duration = meta
+            .and_then(|m| m.duration)
+            .or_else(|| (self.total > 0.0).then_some(self.total));
+        Some(crate::library::lyrics::LyricsTarget {
+            path: path.clone(),
+            artist: meta.and_then(|m| m.artist.clone()),
+            title,
+            album: meta.and_then(|m| m.album.clone()),
+            duration,
+        })
+    }
+
     pub(super) fn toggle_focus(&mut self) {
         self.layout.focus = !self.layout.focus;
         if self.layout.focus {
@@ -1044,6 +1081,9 @@ impl Player {
                     }
                     if button(ui, p, "ФОКУС · F11", false).clicked() {
                         self.toggle_focus();
+                    }
+                    if button(ui, p, "ТЕКСТ · T", self.layout.lyrics_view.open).clicked() {
+                        self.layout.lyrics_view.open = !self.layout.lyrics_view.open;
                     }
                 });
                 ui.add_space(12.0);
@@ -1121,75 +1161,108 @@ impl Player {
                     horizontal_line(ui, ui.cursor().top(), p);
                     ui.add_space(7.0);
                     ui.horizontal_wrapped(|ui| {
-                        let status = if self.spectrum.live {
-                            "LIVE · ЧЕСТНЫЕ ДАННЫЕ"
-                        } else if self.spectrum.error.is_some() || self.engine.is_none() {
-                            "СПЕКТР НЕДОСТУПЕН"
-                        } else {
-                            "DEMO · СИНТЕЗ"
-                        };
-                        label(ui, p, format!("ВИЗУАЛИЗАТОР · {status}"), 11.0);
-                        for (title, mode) in [
-                            ("БАРЫ", SpectrumMode::Bars),
-                            ("ГЛИФЫ", SpectrumMode::Glyphs),
-                            ("ШАГ", SpectrumMode::Step),
-                        ] {
-                            if button(ui, p, title, mode == self.state.spectrum_mode).clicked() {
-                                self.state.spectrum_mode = mode;
+                        if button(ui, p, "СПЕКТР", !self.layout.lyrics_view.open).clicked() {
+                            self.layout.lyrics_view.open = false;
+                        }
+                        if button(ui, p, "ТЕКСТ", self.layout.lyrics_view.open).clicked() {
+                            self.layout.lyrics_view.open = true;
+                        }
+                        if !self.layout.lyrics_view.open {
+                            let status = if self.spectrum.live {
+                                "LIVE · ЧЕСТНЫЕ ДАННЫЕ"
+                            } else if self.spectrum.error.is_some() || self.engine.is_none() {
+                                "СПЕКТР НЕДОСТУПЕН"
+                            } else {
+                                "DEMO · СИНТЕЗ"
+                            };
+                            label(ui, p, format!("ВИЗУАЛИЗАТОР · {status}"), 11.0);
+                            for (title, mode) in [
+                                ("БАРЫ", SpectrumMode::Bars),
+                                ("ГЛИФЫ", SpectrumMode::Glyphs),
+                                ("ШАГ", SpectrumMode::Step),
+                            ] {
+                                if button(ui, p, title, mode == self.state.spectrum_mode).clicked() {
+                                    self.state.spectrum_mode = mode;
+                                    self.dirty = true;
+                                }
+                            }
+                            let background = self.state.background_spectrum != BackgroundSpectrum::Off;
+                            if button(ui, p, "ФОН-ЭКВАЛАЙЗЕР", background).clicked() {
+                                self.state.background_spectrum = if background {
+                                    BackgroundSpectrum::Off
+                                } else {
+                                    BackgroundSpectrum::NowPlaying
+                                };
                                 self.dirty = true;
                             }
                         }
-                        let background = self.state.background_spectrum != BackgroundSpectrum::Off;
-                        if button(ui, p, "ФОН-ЭКВАЛАЙЗЕР", background).clicked() {
-                            self.state.background_spectrum = if background {
-                                BackgroundSpectrum::Off
-                            } else {
-                                BackgroundSpectrum::NowPlaying
-                            };
-                            self.dirty = true;
-                        }
                     });
-                    viz::spectrum(
-                        ui,
-                        p,
-                        &self.spectrum,
-                        self.state.spectrum_mode,
-                        (self.animation_start.elapsed().as_millis() / 90) as usize,
-                        self.state.panels.spectrum_height,
-                        self.state.appearance.glyphs,
-                    );
-                    let (handle, response) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), 18.0),
-                        egui::Sense::click_and_drag(),
-                    );
-                    let response = response
-                        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical)
-                        .on_hover_text("Изменить высоту визуализатора");
-                    let center = handle.center();
-                    let color = if response.hovered() || response.dragged() {
-                        p.acc
-                    } else {
-                        p.line
-                    };
-                    ui.painter().hline(
-                        center.x - 22.0..=center.x + 22.0,
-                        center.y,
-                        Stroke::new(2.0, color),
-                    );
-                    if !self.layout.settings
-                        && !self.layout.eq_open
-                        && let Some(height) = drag_dimension(
+                    if self.layout.lyrics_view.open {
+                        ui.add_space(6.0);
+                        let panel_h = self.state.panels.spectrum_height.clamp(320.0, 620.0);
+                        let action = super::lyrics_view::draw_lyrics_panel(
                             ui,
-                            response.id,
-                            handle,
-                            1,
-                            1.0,
+                            p,
+                            &mut self.layout.lyrics_view,
+                            super::lyrics_view::LyricsPanelProps {
+                                position_sec: self.state.position,
+                                playing: self.playing,
+                                has_track: track.is_some(),
+                                immersive: false,
+                                height: panel_h,
+                            },
+                        );
+                        if let Some(sec) = action.seek_to {
+                            self.seek(sec);
+                        }
+                        if action.refresh
+                            && let Some(target) = self.current_lyrics_target()
+                        {
+                            self.layout.lyrics_view.force_refresh(target);
+                        }
+                    } else {
+                        viz::spectrum(
+                            ui,
+                            p,
+                            &self.spectrum,
+                            self.state.spectrum_mode,
+                            (self.animation_start.elapsed().as_millis() / 90) as usize,
                             self.state.panels.spectrum_height,
-                        )
-                    {
-                        let height = height.clamp(150.0, 1000.0);
-                        self.dirty |= self.state.panels.spectrum_height != height;
-                        self.state.panels.spectrum_height = height;
+                            self.state.appearance.glyphs,
+                        );
+                        let (handle, response) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), 18.0),
+                            egui::Sense::click_and_drag(),
+                        );
+                        let response = response
+                            .on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical)
+                            .on_hover_text("Изменить высоту визуализатора");
+                        let center = handle.center();
+                        let color = if response.hovered() || response.dragged() {
+                            p.acc
+                        } else {
+                            p.line
+                        };
+                        ui.painter().hline(
+                            center.x - 22.0..=center.x + 22.0,
+                            center.y,
+                            Stroke::new(2.0, color),
+                        );
+                        if !self.layout.settings
+                            && !self.layout.eq_open
+                            && let Some(height) = drag_dimension(
+                                ui,
+                                response.id,
+                                handle,
+                                1,
+                                1.0,
+                                self.state.panels.spectrum_height,
+                            )
+                        {
+                            let height = height.clamp(150.0, 1000.0);
+                            self.dirty |= self.state.panels.spectrum_height != height;
+                            self.state.panels.spectrum_height = height;
+                        }
                     }
                 });
             });

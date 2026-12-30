@@ -215,6 +215,12 @@ impl Player {
                         {
                             self.layout.eq_open = !self.layout.eq_open;
                         }
+                        if button(ui, focus_p, "ТЕКСТ", self.layout.lyrics_view.open)
+                            .on_hover_text("Текст песни · T")
+                            .clicked()
+                        {
+                            self.layout.lyrics_view.open = !self.layout.lyrics_view.open;
+                        }
                         if width >= 560.0 {
                             let light = self.state.palette % 2;
                             let polarity_text = if light == 1 { "СВЕТ" } else { "ТЁМН" };
@@ -362,12 +368,199 @@ impl Player {
 
         let mut toggle_play = false;
         let mut advance_next = false;
+        let mut lyrics_action = super::lyrics_view::LyricsAction::default();
+        let lyrics_open = self.layout.lyrics_view.open;
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::TRANSPARENT))
             .show(ui, |ui| {
                 let avail = ui.available_size();
                 let wide = avail.x >= 840.0;
+                if lyrics_open {
+                    let frame_fill = focus_p
+                        .pan
+                        .gamma_multiply(if base_p.is_light { 0.80 } else { 0.62 });
+                    if wide {
+                        let stage_w = (avail.x * 0.92)
+                            .clamp(780.0, 1960.0)
+                            .min((avail.x - 32.0).max(200.0));
+                        let left_w = (stage_w * 0.34).clamp(250.0, 420.0);
+                        let gap = (stage_w * 0.032).clamp(18.0, 36.0);
+                        let right_w = (stage_w - left_w - gap).max(300.0);
+                        let art_side = left_w.min(avail.y * 0.44).clamp(180.0, 340.0);
+                        let stage_h = (avail.y - 24.0).max(220.0);
+                        let left_pad = ((avail.x - stage_w) * 0.5).max(16.0);
+
+                        ui.add_space(12.0);
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.add_space(left_pad);
+                            ui.allocate_ui_with_layout(
+                                vec2(left_w, stage_h),
+                                egui::Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_width(left_w);
+                                    let resp = cover(
+                                        ui,
+                                        focus_p,
+                                        art_side,
+                                        Some(&glyph),
+                                        texture,
+                                        Sense::click(),
+                                    )
+                                    .on_hover_text("Играть / пауза · Space");
+                                    paint_corner_brackets(ui.painter(), resp.rect, focus_p.acc);
+                                    if resp.clicked() {
+                                        toggle_play = true;
+                                    }
+                                    ui.add_space(8.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&title)
+                                                .font(label_font(22.0))
+                                                .color(focus_p.hi),
+                                        )
+                                        .wrap(),
+                                    );
+                                    if let Some(artist_name) = &artist_text {
+                                        ui.label(
+                                            RichText::new(artist_name)
+                                                .font(label_font(14.0))
+                                                .color(focus_p.fg),
+                                        );
+                                    }
+                                    if let Some(album_text) = &album_line {
+                                        label(ui, focus_p, album_text, 11.0);
+                                    }
+                                    ui.add_space(10.0);
+                                    viz::spectrum(
+                                        ui,
+                                        focus_p,
+                                        &self.spectrum,
+                                        self.state.spectrum_mode,
+                                        tick,
+                                        84.0,
+                                        self.state.appearance.glyphs,
+                                    );
+                                    if let Some(next_label) = &next_up {
+                                        ui.add_space(10.0);
+                                        let (next_rect, next_resp) =
+                                            ui.allocate_exact_size(vec2(left_w, 32.0), Sense::click());
+                                        let hovered = next_resp.hovered();
+                                        let painter = ui.painter();
+                                        painter.rect_filled(
+                                            next_rect,
+                                            0.0,
+                                            if hovered {
+                                                focus_p.pan.lerp_to_gamma(focus_p.acc, 0.20)
+                                            } else {
+                                                focus_p.pan.gamma_multiply(if base_p.is_light {
+                                                    0.85
+                                                } else {
+                                                    0.68
+                                                })
+                                            },
+                                        );
+                                        painter.rect_stroke(
+                                            next_rect,
+                                            0.0,
+                                            Stroke::new(
+                                                1.0,
+                                                if hovered { focus_p.acc } else { focus_p.line },
+                                            ),
+                                            StrokeKind::Inside,
+                                        );
+                                        trim(
+                                            painter,
+                                            next_rect.shrink2(vec2(10.0, 0.0)),
+                                            next_label,
+                                            mono_font(10.0),
+                                            if hovered { focus_p.hi } else { focus_p.fg },
+                                        );
+                                        if next_resp.clicked() {
+                                            advance_next = true;
+                                        }
+                                    }
+                                },
+                            );
+                            ui.add_space(gap);
+                            egui::Frame::NONE
+                                .fill(frame_fill)
+                                .stroke(Stroke::new(1.0, focus_p.line))
+                                .inner_margin(egui::Margin::symmetric(16, 12))
+                                .show(ui, |ui| {
+                                    ui.set_width((right_w - 32.0).max(200.0));
+                                    ui.set_height((stage_h - 24.0).max(160.0));
+                                    lyrics_action = super::lyrics_view::draw_lyrics_panel(
+                                        ui,
+                                        focus_p,
+                                        &mut self.layout.lyrics_view,
+                                        super::lyrics_view::LyricsPanelProps {
+                                            position_sec: self.state.position,
+                                            playing: self.playing,
+                                            has_track: path_for_meta.is_some(),
+                                            immersive: true,
+                                            height: (stage_h - 28.0).max(160.0),
+                                        },
+                                    );
+                                });
+                        });
+                    } else {
+                        let pad_x = 14.0;
+                        let col_w = (avail.x - pad_x * 2.0).max(200.0);
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(pad_x);
+                            let resp = cover(ui, focus_p, 52.0, Some(&glyph), texture, Sense::click());
+                            if resp.clicked() {
+                                toggle_play = true;
+                            }
+                            ui.add_space(10.0);
+                            ui.vertical(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&title)
+                                            .font(label_font(15.0))
+                                            .color(focus_p.hi),
+                                    )
+                                    .truncate(),
+                                );
+                                if let Some(artist_name) = &artist_text {
+                                    ui.label(
+                                        RichText::new(artist_name)
+                                            .font(label_font(12.0))
+                                            .color(focus_p.dim),
+                                    );
+                                }
+                            });
+                        });
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(pad_x);
+                            egui::Frame::NONE
+                                .fill(frame_fill)
+                                .stroke(Stroke::new(1.0, focus_p.line))
+                                .inner_margin(egui::Margin::symmetric(12, 10))
+                                .show(ui, |ui| {
+                                    ui.set_width((col_w - 24.0).max(160.0));
+                                    let panel_h = (avail.y - 104.0).max(180.0);
+                                    lyrics_action = super::lyrics_view::draw_lyrics_panel(
+                                        ui,
+                                        focus_p,
+                                        &mut self.layout.lyrics_view,
+                                        super::lyrics_view::LyricsPanelProps {
+                                            position_sec: self.state.position,
+                                            playing: self.playing,
+                                            has_track: path_for_meta.is_some(),
+                                            immersive: true,
+                                            height: panel_h,
+                                        },
+                                    );
+                                });
+                        });
+                    }
+                    return;
+                }
                 egui::ScrollArea::vertical()
                     .id_salt("focus-stage-scroll")
                     .auto_shrink([false, false])
@@ -654,6 +847,14 @@ impl Player {
         if advance_next {
             self.step(1);
         }
+        if let Some(sec) = lyrics_action.seek_to {
+            self.seek(sec);
+        }
+        if lyrics_action.refresh
+            && let Some(target) = self.current_lyrics_target()
+        {
+            self.layout.lyrics_view.force_refresh(target);
+        }
 
         // 4. Overlays & Post-Processing
         let anim_on = self.state.appearance.animations;
@@ -772,6 +973,23 @@ mod tests {
             player.layout.applied_theme = None;
             let screen = Rect::from_min_size(pos2(0.0, 0.0), size);
             let p = PALETTES[palette_idx];
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    player.focus_page(ui, p, screen);
+                },
+            );
+            output.textures_delta.clear();
+        }
+        // Verify split-stage lyrics view renders in wide and narrow windows.
+        player.layout.lyrics_view.open = true;
+        player.layout.settings = false;
+        for size in [vec2(1920.0, 1080.0), vec2(700.0, 640.0)] {
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), size);
+            let p = PALETTES[0];
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
