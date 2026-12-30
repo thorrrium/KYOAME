@@ -13,12 +13,101 @@ use super::{
     widgets::{label, segmented, toggle_switch},
 };
 
+fn ambient_mode_label(mode: AmbientMode) -> &'static str {
+    match mode {
+        AmbientMode::Ant => "Тропа муравья",
+        AmbientMode::Relief => "Рельеф + Тропы",
+        AmbientMode::Isolines => "Линии тишины",
+        AmbientMode::Caravan => "Караван",
+        AmbientMode::Depth => "Слои глубины",
+        AmbientMode::Joints => "Узлы",
+        AmbientMode::Waves => "Сигнал",
+        AmbientMode::Tapestry => "Поле глифов",
+        AmbientMode::Rain => "Телеграф глифов",
+        AmbientMode::Static => "Статика",
+    }
+}
+
 impl Player {
     pub(super) fn ambient_settings_card(&mut self, ui: &mut Ui, p: Palette) {
-        let optics = &mut self.state.optics;
         let defaults = Optics::default();
         let mut reset = false;
         settings_card(ui, p, "АКТИВНЫЙ ФОН", Some(&mut reset), |ui| {
+            // Live dedicated preview viewport so style changes are immediately obvious.
+            let preview_w = ui.available_width().max(180.0);
+            let (preview_rect, _) =
+                ui.allocate_exact_size(egui::vec2(preview_w, 168.0), egui::Sense::hover());
+            let preview_painter = ui.painter().with_clip_rect(preview_rect);
+            preview_painter.rect_filled(preview_rect, 0.0, p.bg);
+            if self.state.optics.grid && self.state.optics.grid_alpha > 0 {
+                let pitch = f32::from(self.state.optics.grid_pitch).max(16.0);
+                let g_alpha = (f32::from(self.state.optics.grid_alpha) / 100.0 * 0.36).clamp(0.0, 0.9);
+                let grid_col = if self.state.optics.ambient_color == AmbientColorMode::Mono {
+                    p.fg
+                } else {
+                    p.acc
+                }
+                .gamma_multiply(g_alpha);
+                let stroke = egui::Stroke::new(1.0, grid_col);
+                let mut x = preview_rect.left() + pitch;
+                while x < preview_rect.right() {
+                    preview_painter.vline(x, preview_rect.top()..=preview_rect.bottom(), stroke);
+                    x += pitch;
+                }
+                let mut y = preview_rect.top() + pitch;
+                while y < preview_rect.bottom() {
+                    preview_painter.hline(preview_rect.left()..=preview_rect.right(), y, stroke);
+                    y += pitch;
+                }
+            }
+            let pointer = ui.ctx().pointer_latest_pos();
+            let audio_energy = if self.playing && !self.spectrum.bands.is_empty() {
+                self.spectrum.bands.iter().sum::<f32>() / self.spectrum.bands.len() as f32
+            } else {
+                0.35
+            };
+            self.layout.ambient_preview.step_and_paint(
+                &preview_painter,
+                preview_rect,
+                &self.state,
+                p,
+                true,
+                pointer,
+                audio_energy,
+            );
+            preview_painter.rect_stroke(
+                preview_rect,
+                0.0,
+                egui::Stroke::new(1.0, p.line),
+                egui::StrokeKind::Inside,
+            );
+            let mode_name = ambient_mode_label(self.state.optics.ambient_mode);
+            let badge_text = if self.state.optics.ambient_opacity == 0 {
+                format!("ПРЕДПРОСМОТР · {mode_name} · ВИДИМОСТЬ 0%")
+            } else {
+                format!("ПРЕДПРОСМОТР · {mode_name}")
+            };
+            let badge_color = if self.state.optics.ambient_opacity == 0 {
+                p.warn
+            } else {
+                p.dim
+            };
+            let badge_bg = p.bg.gamma_multiply(0.78);
+            let badge_pos = preview_rect.left_top() + egui::vec2(8.0, 6.0);
+            let badge_galley = preview_painter.layout_no_wrap(
+                badge_text,
+                crate::ui::theme::pixel_font(9.0),
+                badge_color,
+            );
+            let badge_rect = egui::Rect::from_min_size(
+                badge_pos - egui::vec2(4.0, 2.0),
+                badge_galley.size() + egui::vec2(8.0, 4.0),
+            );
+            preview_painter.rect_filled(badge_rect, 0.0, badge_bg);
+            preview_painter.galley(badge_pos, badge_galley, badge_color);
+            ui.add_space(8.0);
+
+            let optics = &mut self.state.optics;
             label(ui, p, "Режим фона", 11.0);
             self.dirty |= segmented(
                 ui,
@@ -134,6 +223,7 @@ impl Player {
                 });
         });
         if reset {
+            let optics = &mut self.state.optics;
             *optics = Optics {
                 ambient_mode: defaults.ambient_mode,
                 ambient_color: defaults.ambient_color,

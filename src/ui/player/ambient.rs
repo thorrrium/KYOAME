@@ -1515,4 +1515,78 @@ mod tests {
         });
         output.textures_delta.clear();
     }
+
+    #[test]
+    fn all_non_static_ambient_modes_emit_shapes() {
+        let modes = [
+            AmbientMode::Ant,
+            AmbientMode::Relief,
+            AmbientMode::Isolines,
+            AmbientMode::Caravan,
+            AmbientMode::Depth,
+            AmbientMode::Joints,
+            AmbientMode::Waves,
+            AmbientMode::Tapestry,
+            AmbientMode::Rain,
+        ];
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(640.0, 170.0));
+        for mode in modes {
+            let mut field = AmbientField::default();
+            let mut state = PlayerState::default();
+            state.optics.ambient_mode = mode;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    ..Default::default()
+                },
+                |ui| {
+                    let painter = ui.painter();
+                    for _ in 0..3 {
+                        field.step_with_dt(
+                            painter,
+                            rect,
+                            &state,
+                            theme::PALETTES[0],
+                            true,
+                            Some(pos2(200.0, 80.0)),
+                            0.4,
+                            1.0,
+                        );
+                    }
+                },
+            );
+            let shape_count = output.shapes.len();
+            output.textures_delta.clear();
+            assert!(
+                shape_count > 0,
+                "ambient mode {mode:?} emitted no painter shapes"
+            );
+        }
+        let mut field = AmbientField::default();
+        let mut state = PlayerState::default();
+        state.optics.ambient_mode = AmbientMode::Static;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            },
+            |ui| {
+                field.step_with_dt(
+                    ui.painter(),
+                    rect,
+                    &state,
+                    theme::PALETTES[0],
+                    true,
+                    None,
+                    0.4,
+                    1.0,
+                );
+            },
+        );
+        let static_shapes = output.shapes.len();
+        output.textures_delta.clear();
+        assert_eq!(static_shapes, 0, "Static mode should emit no ambient shapes");
+    }
 }

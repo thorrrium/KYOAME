@@ -59,6 +59,7 @@ pub(super) struct Layout {
     pub(super) applied_font: crate::persist::FontChoice,
     pub(super) applied_theme: Option<(usize, bool, u8)>,
     pub(super) ambient: super::ambient::AmbientField,
+    pub(super) ambient_preview: super::ambient::AmbientField,
     pub(super) scene_color: Option<egui::Color32>,
     pub(super) eq_open: bool,
     side: bool,
@@ -155,6 +156,9 @@ impl Player {
         } else {
             0.0
         };
+        let effects_preview = self.layout.settings
+            && self.layout.settings_tab == super::settings_page::SettingsTab::Effects;
+        let show_full_ambient = self.layout.now || effects_preview;
         let optics = self.effects.as_ref().map(|effects| {
             let data = EffectFrame::new(
                 &self.state,
@@ -162,7 +166,7 @@ impl Player {
                 screen.size(),
                 ctx.pixels_per_point(),
                 self.animation_start.elapsed().as_secs_f32(),
-                self.layout.now,
+                show_full_ambient,
                 cursor,
                 &self.spectrum.bands,
             );
@@ -178,7 +182,7 @@ impl Player {
             screen,
             &self.state,
             p,
-            self.layout.now,
+            show_full_ambient,
             pointer,
             audio_energy,
         );
@@ -311,7 +315,7 @@ impl Player {
         let margin = if wide_queue { 22 } else { 14 };
         let target_alpha = if self.layout.settings {
             if self.layout.settings_tab == super::settings_page::SettingsTab::Effects {
-                if p.is_light { 0.78 } else { 0.72 }
+                if p.is_light { 0.22 } else { 0.16 }
             } else if p.is_light {
                 0.90
             } else {
@@ -321,8 +325,8 @@ impl Player {
             0.0
         } else {
             match self.state.library_rain {
-                LibraryRain::Full => 0.30,
-                LibraryRain::Quiet => 0.50,
+                LibraryRain::Full => 0.12,
+                LibraryRain::Quiet => 0.28,
                 LibraryRain::Off => 0.88,
             }
         };

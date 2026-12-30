@@ -900,7 +900,16 @@ impl Player {
         if self.layout.settings || fs_t > 0.01 {
             let slide_y = (1.0 - fs_t) * 18.0;
             let rect = Rect::from_min_size(screen.min + vec2(0.0, slide_y), screen.size());
-            drawer(&ctx, "focus-settings", rect, panel(base_p, 20, 18), |ui| {
+            let drawer_frame = if self.layout.settings_tab
+                == super::settings_page::SettingsTab::Effects
+            {
+                egui::Frame::NONE
+                    .fill(base_p.bg.gamma_multiply(if base_p.is_light { 0.42 } else { 0.34 }))
+                    .inner_margin(egui::Margin::symmetric(20, 18))
+            } else {
+                panel(base_p, 20, 18)
+            };
+            drawer(&ctx, "focus-settings", rect, drawer_frame, |ui| {
                 ui.multiply_opacity(fs_t);
                 self.settings_page(ui, base_p);
             });

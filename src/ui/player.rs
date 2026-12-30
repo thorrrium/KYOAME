@@ -379,9 +379,10 @@ impl eframe::App for Player {
             self.save();
         }
         let visible = ctx.input(|input| input.viewport().minimized != Some(true));
+        let effects_preview = self.layout.settings
+            && self.layout.settings_tab == settings_page::SettingsTab::Effects;
         let animate = visible
-            && self.effects.is_some()
-            && effects::animation_active(&self.state, self.layout.now);
+            && effects::animation_active(&self.state, self.layout.now || effects_preview);
         let show_spectrum = visible
             && self.engine.is_some()
             && (self.layout.now

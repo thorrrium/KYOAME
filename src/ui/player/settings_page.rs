@@ -60,7 +60,7 @@ pub(super) fn settings_card(
     reset: Option<&mut bool>,
     contents: impl FnOnce(&mut Ui),
 ) {
-    let fill = p.pan.gamma_multiply(if p.is_light { 0.92 } else { 0.80 });
+    let fill = p.pan.gamma_multiply(if p.is_light { 0.86 } else { 0.74 });
     egui::Frame::NONE
         .fill(fill)
         .stroke(Stroke::new(1.0, p.line))
