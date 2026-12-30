@@ -589,6 +589,9 @@ impl Player {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let draw_artwork = |ui: &mut Ui, side: f32, toggle_play: &mut bool| {
+                            let shadow = depth_shadow(focus_p, depth, true);
+                            let shadow_idx = (shadow != egui::Shadow::NONE)
+                                .then(|| ui.painter().add(egui::Shape::Noop));
                             let resp = cover(
                                 ui,
                                 focus_p,
@@ -599,16 +602,8 @@ impl Player {
                             )
                             .on_hover_text("Играть / пауза · Space");
                             let art_rect = resp.rect;
-                            let shadow = depth_shadow(focus_p, depth, true);
-                            if shadow != egui::Shadow::NONE {
-                                ui.painter().add(shadow.as_shape(art_rect, 0.0));
-                                // Repaint border cleanly above shadow edge
-                                ui.painter().rect_stroke(
-                                    art_rect,
-                                    0.0,
-                                    Stroke::new(1.0, focus_p.line),
-                                    StrokeKind::Inside,
-                                );
+                            if let Some(idx) = shadow_idx {
+                                ui.painter().set(idx, shadow.as_shape(art_rect, 0.0));
                             }
                             paint_corner_brackets(ui.painter(), art_rect, focus_p.acc);
                             if resp.clicked() {
@@ -1033,5 +1028,53 @@ mod tests {
             );
             output.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn focus_cover_shadow_renders_behind_cover_art() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let mut player = sample_focus_player();
+        player.state.appearance.depth = crate::persist::DepthLevel::Deep;
+        player.layout.lyrics_view.open = false;
+        player.layout.settings = false;
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0));
+        let p = PALETTES[0];
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                player.focus_page(ui, p, screen);
+            },
+        );
+        let mut shadow_idx = None;
+        let mut cover_bg_idx = None;
+        for (idx, clipped) in output.shapes.iter().enumerate() {
+            if let egui::Shape::Rect(rect_shape) = &clipped.shape
+                && (rect_shape.rect.width() - rect_shape.rect.height()).abs() < 1.0
+                && rect_shape.rect.width() >= 220.0
+                && rect_shape.rect.width() <= 540.0
+            {
+                if rect_shape.blur_width > 0.0 && shadow_idx.is_none() {
+                    shadow_idx = Some(idx);
+                } else if rect_shape.blur_width == 0.0
+                    && rect_shape.fill != Color32::TRANSPARENT
+                    && cover_bg_idx.is_none()
+                {
+                    cover_bg_idx = Some(idx);
+                }
+            }
+        }
+        output.textures_delta.clear();
+        let (shadow_idx, cover_bg_idx) = (
+            shadow_idx.expect("expected cover drop shadow shape"),
+            cover_bg_idx.expect("expected cover background rect shape"),
+        );
+        assert!(
+            shadow_idx < cover_bg_idx,
+            "cover shadow (idx {shadow_idx}) must render behind cover art (idx {cover_bg_idx})"
+        );
     }
 }
