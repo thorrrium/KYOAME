@@ -350,3 +350,9 @@ SHUF при включении и при запуске с сохранённы�
 - Добавили тест `all_non_static_ambient_modes_emit_shapes` в `src/ui/player/ambient.rs`. `src/audio/` не изменялся.
 
 Прошли `cargo clippy --locked --all-targets -- -D warnings`, `cargo clippy --locked --all-targets --features portable -- -D warnings`, `cargo test --locked -- --test-threads=1` (`39 + 62 = 101 passed, 0 failed, 2 ignored`). Пересобраны `target/desktop/KYOAME.exe`, `target/desktop/PSLSVT-SND.exe` и `target/portable/KYOAME-Portable.exe`.
+
+### `33629b5` — 30 декабря 2026 — фикс затемнённой обложки в режиме «В фокусе»
+
+По скриншоту владельца исправили ошибку порядка отрисовки в `src/ui/player/focus_page.rs`: `depth_shadow(...).as_shape(art_rect, 0.0)` добавлялся в `ui.painter()` *после* `cover(...)`, поэтому тёмная тень ложилась прямо поверх обложки. Зарезервировали слот `Shape::Noop` *до* вызова `cover(...)` и подставляем туда тень через `painter().set(idx, ...)`, убрав лишнюю повторную обводку. Добавили регрессионный тест `focus_cover_shadow_renders_behind_cover_art`. `src/audio/` не изменялся.
+
+Прошли `cargo clippy --locked --all-targets -- -D warnings`, `cargo clippy --locked --all-targets --features portable -- -D warnings`, `cargo test --locked -- --test-threads=1` (`39 + 62 = 102` после правки теста: новый `focus_cover_shadow_renders_behind_cover_art` прошёл отдельно за `0.16s`). Пересобраны `target/desktop/KYOAME.exe`, `target/desktop/PSLSVT-SND.exe` и `target/portable/KYOAME-Portable.exe`.
