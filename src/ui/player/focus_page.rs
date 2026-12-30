@@ -400,6 +400,9 @@ impl Player {
                                 egui::Layout::top_down(Align::Min),
                                 |ui| {
                                     ui.set_width(left_w);
+                                    let left_top_pad =
+                                        ((stage_h - (art_side + 220.0)) * 0.35).max(8.0);
+                                    ui.add_space(left_top_pad);
                                     let resp = cover(
                                         ui,
                                         focus_p,
@@ -484,26 +487,36 @@ impl Player {
                                 },
                             );
                             ui.add_space(gap);
-                            egui::Frame::NONE
-                                .fill(frame_fill)
-                                .stroke(Stroke::new(1.0, focus_p.line))
-                                .inner_margin(egui::Margin::symmetric(16, 12))
-                                .show(ui, |ui| {
-                                    ui.set_width((right_w - 32.0).max(200.0));
-                                    ui.set_height((stage_h - 24.0).max(160.0));
-                                    lyrics_action = super::lyrics_view::draw_lyrics_panel(
-                                        ui,
-                                        focus_p,
-                                        &mut self.layout.lyrics_view,
-                                        super::lyrics_view::LyricsPanelProps {
-                                            position_sec: self.state.position,
-                                            playing: self.playing,
-                                            has_track: path_for_meta.is_some(),
-                                            immersive: true,
-                                            height: (stage_h - 28.0).max(160.0),
-                                        },
-                                    );
-                                });
+                            ui.allocate_ui_with_layout(
+                                vec2(right_w, stage_h),
+                                egui::Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_width(right_w);
+                                    egui::Frame::NONE
+                                        .fill(frame_fill)
+                                        .stroke(Stroke::new(1.0, focus_p.line))
+                                        .inner_margin(egui::Margin::symmetric(16, 12))
+                                        .show(ui, |ui| {
+                                            ui.vertical(|ui| {
+                                                ui.set_width((right_w - 32.0).max(200.0));
+                                                ui.set_height((stage_h - 24.0).max(160.0));
+                                                lyrics_action =
+                                                    super::lyrics_view::draw_lyrics_panel(
+                                                        ui,
+                                                        focus_p,
+                                                        &mut self.layout.lyrics_view,
+                                                        super::lyrics_view::LyricsPanelProps {
+                                                            position_sec: self.state.position,
+                                                            playing: self.playing,
+                                                            has_track: path_for_meta.is_some(),
+                                                            immersive: true,
+                                                            height: (stage_h - 28.0).max(160.0),
+                                                        },
+                                                    );
+                                            });
+                                        });
+                                },
+                            );
                         });
                     } else {
                         let pad_x = 14.0;
@@ -537,26 +550,36 @@ impl Player {
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             ui.add_space(pad_x);
-                            egui::Frame::NONE
-                                .fill(frame_fill)
-                                .stroke(Stroke::new(1.0, focus_p.line))
-                                .inner_margin(egui::Margin::symmetric(12, 10))
-                                .show(ui, |ui| {
-                                    ui.set_width((col_w - 24.0).max(160.0));
-                                    let panel_h = (avail.y - 104.0).max(180.0);
-                                    lyrics_action = super::lyrics_view::draw_lyrics_panel(
-                                        ui,
-                                        focus_p,
-                                        &mut self.layout.lyrics_view,
-                                        super::lyrics_view::LyricsPanelProps {
-                                            position_sec: self.state.position,
-                                            playing: self.playing,
-                                            has_track: path_for_meta.is_some(),
-                                            immersive: true,
-                                            height: panel_h,
-                                        },
-                                    );
-                                });
+                            let panel_h = (avail.y - 104.0).max(180.0);
+                            ui.allocate_ui_with_layout(
+                                vec2(col_w, panel_h + 24.0),
+                                egui::Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_width(col_w);
+                                    egui::Frame::NONE
+                                        .fill(frame_fill)
+                                        .stroke(Stroke::new(1.0, focus_p.line))
+                                        .inner_margin(egui::Margin::symmetric(12, 10))
+                                        .show(ui, |ui| {
+                                            ui.vertical(|ui| {
+                                                ui.set_width((col_w - 24.0).max(160.0));
+                                                lyrics_action =
+                                                    super::lyrics_view::draw_lyrics_panel(
+                                                        ui,
+                                                        focus_p,
+                                                        &mut self.layout.lyrics_view,
+                                                        super::lyrics_view::LyricsPanelProps {
+                                                            position_sec: self.state.position,
+                                                            playing: self.playing,
+                                                            has_track: path_for_meta.is_some(),
+                                                            immersive: true,
+                                                            height: panel_h,
+                                                        },
+                                                    );
+                                            });
+                                        });
+                                },
+                            );
                         });
                     }
                     return;

@@ -322,6 +322,35 @@ pub(super) fn draw_lyrics_panel(
         height,
     } = props;
     let mut action = LyricsAction::default();
+    ui.vertical(|ui| {
+        ui.set_width(ui.available_width());
+        draw_lyrics_panel_inner(
+            ui,
+            p,
+            state,
+            position_sec,
+            playing,
+            has_track,
+            immersive,
+            height,
+            &mut action,
+        );
+    });
+    action
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_lyrics_panel_inner(
+    ui: &mut Ui,
+    p: Palette,
+    state: &mut LyricsViewState,
+    position_sec: f64,
+    playing: bool,
+    has_track: bool,
+    immersive: bool,
+    height: f32,
+    action: &mut LyricsAction,
+) {
     let total_h = height.max(160.0);
     let has_synced = state.variant == LyricsVariant::Original && !state.parsed_lines.is_empty();
     let has_romanized = state
@@ -423,11 +452,10 @@ pub(super) fn draw_lyrics_panel(
 
     let header_h = header_resp.response.rect.height() + 8.0;
     ui.add_space(4.0);
-    let line_y = ui.cursor().top();
-    let max_r = ui.max_rect();
+    let sep_rect = ui.available_rect_before_wrap();
     ui.painter().hline(
-        max_r.left()..=max_r.right(),
-        line_y,
+        sep_rect.left()..=sep_rect.right(),
+        sep_rect.top(),
         Stroke::new(1.0, p.line),
     );
     ui.add_space(6.0);
@@ -442,7 +470,7 @@ pub(super) fn draw_lyrics_panel(
             "Включи трек в библиотеке или «Моей волне».",
             None,
         );
-        return action;
+        return;
     }
 
     if state.is_loading() {
@@ -455,7 +483,7 @@ pub(super) fn draw_lyrics_panel(
             None,
         );
         ui.ctx().request_repaint_after(Duration::from_millis(80));
-        return action;
+        return;
     }
 
     if let Some(rec) = &state.record
@@ -471,7 +499,7 @@ pub(super) fn draw_lyrics_panel(
             "Вокальная партия отсутствует · без текста.",
             None,
         );
-        return action;
+        return;
     }
 
     if state.not_found || state.record.is_none() {
@@ -485,7 +513,7 @@ pub(super) fn draw_lyrics_panel(
         ) {
             action.refresh = true;
         }
-        return action;
+        return;
     }
 
     // Synced karaoke mode
@@ -520,126 +548,136 @@ pub(super) fn draw_lyrics_panel(
             scroll_area = scroll_area.vertical_scroll_offset(state.scroll_y);
         }
 
-        let top_pad = (body_h * 0.24).clamp(24.0, 140.0);
+        let top_pad = (body_h * 0.14).clamp(16.0, 90.0);
         let bot_pad = (body_h * 0.42).clamp(48.0, 220.0);
         let mut active_y_rel: Option<f32> = None;
 
         let out = scroll_area.show(ui, |ui| {
-            let content_top = ui.cursor().top();
-            let row_w = (ui.available_width() - 8.0).max(120.0);
-            ui.add_space(top_pad);
+            ui.vertical(|ui| {
+                let content_top = ui.cursor().top();
+                let row_w = (ui.available_width() - 14.0).max(120.0);
+                ui.add_space(top_pad);
 
-            if let Some(prog) = intro_prog {
-                paint_interlude_dots(ui, p, row_w, prog, playing);
-                ui.add_space(if immersive { 12.0 } else { 8.0 });
-            }
-
-            let lines = &state.parsed_lines;
-            for (idx, line) in lines.iter().enumerate() {
-                let is_active = active == Some(idx);
-                let is_past = active.is_some_and(|a| idx < a);
-                let is_empty = line.text.trim().is_empty();
-
-                if is_empty {
-                    if is_active {
-                        active_y_rel = Some(ui.cursor().top() - content_top);
-                        if let Some(prog) = mid_interlude {
-                            paint_interlude_dots(ui, p, row_w, prog, playing);
-                        } else {
-                            ui.add_space(16.0);
-                        }
-                    } else {
-                        ui.add_space(10.0);
-                    }
-                    continue;
-                }
-
-                let font_size = if is_active {
-                    if immersive { 24.0 } else { 19.0 }
-                } else if is_past {
-                    if immersive { 17.0 } else { 14.0 }
-                } else if immersive {
-                    18.0
-                } else {
-                    14.5
-                };
-                let font = label_font(font_size);
-                let text_w = (row_w - 64.0).max(80.0);
-                let galley = ui
-                    .painter()
-                    .layout(line.text.clone(), font, Color32::WHITE, text_w);
-                let pad_y = if is_active {
-                    if immersive { 9.0 } else { 7.0 }
-                } else {
-                    5.0
-                };
-                let row_h = (galley.size().y + pad_y * 2.0).max(24.0);
-                let (row_rect, resp) = ui.allocate_exact_size(vec2(row_w, row_h), Sense::click());
-                if is_active {
-                    active_y_rel = Some(row_rect.top() - content_top);
-                }
-
-                let hovered = resp.hovered();
-                if hovered {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-
-                let painter = ui.painter();
-                if is_active {
-                    let bg = p.pan.lerp_to_gamma(p.acc, if p.is_light { 0.14 } else { 0.16 });
-                    painter.rect_filled(row_rect, 0.0, bg);
-                    painter.rect_filled(
-                        Rect::from_min_size(row_rect.min, vec2(3.0, row_rect.height())),
-                        0.0,
-                        p.acc,
-                    );
-                } else if hovered {
-                    let bg = p.pan.lerp_to_gamma(p.line, 0.45);
-                    painter.rect_filled(row_rect, 0.0, bg);
-                    painter.rect_stroke(row_rect, 0.0, Stroke::new(1.0, p.line), StrokeKind::Inside);
-                }
-
-                let text_color = if is_active {
-                    p.hi
-                } else if hovered {
-                    p.hi.gamma_multiply(0.95)
-                } else if is_past {
-                    p.dim.gamma_multiply(0.76)
-                } else {
-                    p.fg.gamma_multiply(0.84)
-                };
-
-                let text_pos = egui::pos2(row_rect.left() + 14.0, row_rect.top() + pad_y);
-                painter.galley(text_pos, galley, text_color);
-
-                if hovered || is_active {
-                    let ts = time_label(line.time_sec);
-                    painter.with_clip_rect(row_rect).text(
-                        egui::pos2(row_rect.right() - 8.0, row_rect.center().y),
-                        Align2::RIGHT_CENTER,
-                        ts,
-                        pixel_font(9.0),
-                        if hovered { p.acc } else { p.dim },
-                    );
-                }
-
-                if resp.clicked() {
-                    action.seek_to = Some((line.time_sec - state.offset_sec).max(0.0));
-                    state.manual_scroll_until = None;
-                    state.manual_lock_active = false;
-                    state.last_auto_line = None;
-                }
-
-                if is_active
-                    && let Some(prog) = mid_interlude
-                {
+                if let Some(prog) = intro_prog {
                     paint_interlude_dots(ui, p, row_w, prog, playing);
+                    ui.add_space(if immersive { 12.0 } else { 8.0 });
                 }
 
-                ui.add_space(if immersive { 6.0 } else { 4.0 });
-            }
+                let lines = &state.parsed_lines;
+                for (idx, line) in lines.iter().enumerate() {
+                    let is_active = active == Some(idx);
+                    let is_past = active.is_some_and(|a| idx < a);
+                    let is_empty = line.text.trim().is_empty();
 
-            ui.add_space(bot_pad);
+                    if is_empty {
+                        if is_active {
+                            active_y_rel = Some(ui.cursor().top() - content_top);
+                            if let Some(prog) = mid_interlude {
+                                paint_interlude_dots(ui, p, row_w, prog, playing);
+                            } else {
+                                ui.add_space(16.0);
+                            }
+                        } else {
+                            ui.add_space(10.0);
+                        }
+                        continue;
+                    }
+
+                    let font_size = if is_active {
+                        if immersive { 26.0 } else { 19.0 }
+                    } else if is_past {
+                        if immersive { 18.0 } else { 14.5 }
+                    } else if immersive {
+                        19.0
+                    } else {
+                        15.0
+                    };
+                    let font = label_font(font_size);
+                    let text_w = (row_w - 64.0).max(80.0);
+                    let galley = ui
+                        .painter()
+                        .layout(line.text.clone(), font, Color32::WHITE, text_w);
+                    let pad_y = if is_active {
+                        if immersive { 10.0 } else { 7.0 }
+                    } else {
+                        5.0
+                    };
+                    let row_h = (galley.size().y + pad_y * 2.0).max(24.0);
+                    let (row_rect, resp) =
+                        ui.allocate_exact_size(vec2(row_w, row_h), Sense::click());
+                    if is_active {
+                        active_y_rel = Some(row_rect.top() - content_top);
+                    }
+
+                    let hovered = resp.hovered();
+                    if hovered {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+
+                    let painter = ui.painter();
+                    if is_active {
+                        let bg = p
+                            .pan
+                            .lerp_to_gamma(p.acc, if p.is_light { 0.14 } else { 0.16 });
+                        painter.rect_filled(row_rect, 0.0, bg);
+                        painter.rect_filled(
+                            Rect::from_min_size(row_rect.min, vec2(3.0, row_rect.height())),
+                            0.0,
+                            p.acc,
+                        );
+                    } else if hovered {
+                        let bg = p.pan.lerp_to_gamma(p.line, 0.45);
+                        painter.rect_filled(row_rect, 0.0, bg);
+                        painter.rect_stroke(
+                            row_rect,
+                            0.0,
+                            Stroke::new(1.0, p.line),
+                            StrokeKind::Inside,
+                        );
+                    }
+
+                    let text_color = if is_active {
+                        p.hi
+                    } else if hovered {
+                        p.hi.gamma_multiply(0.95)
+                    } else if is_past {
+                        p.dim.gamma_multiply(0.76)
+                    } else {
+                        p.fg.gamma_multiply(0.84)
+                    };
+
+                    let text_pos = egui::pos2(row_rect.left() + 14.0, row_rect.top() + pad_y);
+                    painter.galley(text_pos, galley, text_color);
+
+                    if hovered || is_active {
+                        let ts = time_label(line.time_sec);
+                        painter.with_clip_rect(row_rect).text(
+                            egui::pos2(row_rect.right() - 8.0, row_rect.center().y),
+                            Align2::RIGHT_CENTER,
+                            ts,
+                            pixel_font(9.0),
+                            if hovered { p.acc } else { p.dim },
+                        );
+                    }
+
+                    if resp.clicked() {
+                        action.seek_to = Some((line.time_sec - state.offset_sec).max(0.0));
+                        state.manual_scroll_until = None;
+                        state.manual_lock_active = false;
+                        state.last_auto_line = None;
+                    }
+
+                    if is_active
+                        && let Some(prog) = mid_interlude
+                    {
+                        paint_interlude_dots(ui, p, row_w, prog, playing);
+                    }
+
+                    ui.add_space(if immersive { 8.0 } else { 5.0 });
+                }
+
+                ui.add_space(bot_pad);
+            });
         });
 
         let viewport = out.inner_rect;
@@ -668,7 +706,7 @@ pub(super) fn draw_lyrics_panel(
             state.scroll_y = out.state.clamped_offset().y;
         }
 
-        return action;
+        return;
     }
 
     // Plain / VocaDB (romanized / translation) mode
@@ -686,7 +724,7 @@ pub(super) fn draw_lyrics_panel(
             "Выбери другой вариант текста сверху.",
             None,
         );
-        return action;
+        return;
     };
 
     let scroll_id = if immersive {
@@ -700,29 +738,29 @@ pub(super) fn draw_lyrics_panel(
         .max_height(body_h)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.add_space(10.0);
-            for line in content.lines() {
-                if line.trim().is_empty() {
-                    ui.add_space(10.0);
-                } else {
-                    ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.add_space(10.0);
+                for line in content.lines() {
+                    if line.trim().is_empty() {
                         ui.add_space(10.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(line)
-                                    .font(label_font(font_size))
-                                    .color(p.fg),
-                            )
-                            .wrap(),
-                        );
-                    });
-                    ui.add_space(3.0);
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.add_space(10.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(line)
+                                        .font(label_font(font_size))
+                                        .color(p.fg),
+                                )
+                                .wrap(),
+                            );
+                        });
+                        ui.add_space(3.0);
+                    }
                 }
-            }
-            ui.add_space(28.0);
+                ui.add_space(28.0);
+            });
         });
-
-    action
 }
 
 #[cfg(test)]
@@ -898,5 +936,63 @@ mod tests {
             );
             out.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn synced_lyrics_stack_vertically_even_inside_horizontal_parent() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::fonts());
+        let screen = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1280.0, 720.0));
+        let mut st = LyricsViewState::default();
+        st.apply_record(Some(LyricsRecord {
+            path: "song.opus".into(),
+            source: "lrclib".into(),
+            instrumental: false,
+            synced_lrc: Some(
+                "[00:08.00]First line\n[00:12.00]Second line\n[00:22.00]Third line".into(),
+            ),
+            plain_text: None,
+            romanized_text: None,
+            translation_text: None,
+            updated_at: 1,
+        }));
+        let mut line_tops = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_width(700.0);
+                    let _ = draw_lyrics_panel(
+                        ui,
+                        PALETTES[0],
+                        &mut st,
+                        LyricsPanelProps {
+                            position_sec: 12.5,
+                            playing: true,
+                            has_track: true,
+                            immersive: true,
+                            height: 460.0,
+                        },
+                    );
+                });
+            },
+        );
+        for shape in &out.shapes {
+            if let egui::epaint::Shape::Text(text) = &shape.shape {
+                let s = text.galley.text();
+                if matches!(s, "First line" | "Second line" | "Third line") {
+                    line_tops.push((s.to_owned(), text.pos.y));
+                }
+            }
+        }
+        out.textures_delta.clear();
+        assert_eq!(line_tops.len(), 3, "expected all 3 lyric lines rendered");
+        assert!(
+            line_tops[1].1 > line_tops[0].1 + 10.0 && line_tops[2].1 > line_tops[1].1 + 10.0,
+            "lyric lines must stack vertically, got {line_tops:?}"
+        );
     }
 }
