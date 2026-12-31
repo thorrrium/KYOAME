@@ -184,21 +184,19 @@ cargo test --locked -- --test-threads=1
 
 ## Дорожная карта
 
-- [x] **Стадии 0–9 (SPEC)** — аудиотракт, EQ, спектр, библиотека, очередь, обложки, эффекты ЭЛТ
+- [x] **Стадии 0–9 (база)** — аудиотракт, EQ, спектр, библиотека, очередь, обложки, эффекты ЭЛТ
 - [x] **v1.3.6 этапы 1–5** — ребрендинг в KYŌAME, 20 тем ARISETSU, полноэкранные настройки, «Главная», обновлённый «В фокусе», опциональный заголовок окна, 12D «Моя волна», встроенный обогатитель тегов/обложек, обратимый карантин дублей, анимации UI
 - [x] **Тексты песен и хангыль** — LRCLIB + VocaDB/UtaiteDB/TouhouDB, кэш `library.db` v3, караоке-показ (`T`), `NeoDunggeunmo`
 - [ ] **Этап 6 — «Эфир»** — интернет-радио (Radio Browser API, свои URL/M3U, ICY-метаданные)
-- [ ] **Этап 7 / стадия 10** — удалённые провайдеры (Navidrome / OpenSubsonic / Jellyfin)
+- [ ] **Этап 7 — Удалённые провайдеры** — Navidrome / OpenSubsonic / Jellyfin
 
 ---
 
 ## Документация и референсы
 
 - [English README](README.md)
-- [Спецификация (`SPEC.md`)](SPEC.md) · [План развития (`PLAN.md`)](PLAN.md) · [Журнал версий (`evollog.md`)](evollog.md)
 - [Дизайн-система ARISETSU (`reference/ARISETSU-G.html`)](reference/ARISETSU-G.html)
 - [Источники и лицензии шрифтов (`assets/fonts/SOURCES.md`)](assets/fonts/SOURCES.md)
-- [Правила работы с кодом (`AGENTS.md`)](AGENTS.md)
 
 <div align="center">
 <sub>Встроенные шрифты распространяются по лицензиям MIT (Cozette) и SIL Open Font License 1.1 (DotGothic16, IBM Plex Mono, Silkscreen, NeoDunggeunmo).</sub>

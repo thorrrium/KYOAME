@@ -179,21 +179,19 @@ cargo test --locked -- --test-threads=1
 
 ## Roadmap
 
-- [x] **Stages 0–9 (Core SPEC)** — Real-time audio engine, EQ, spectrum, library, queue, covers, CRT effects
+- [x] **Stages 0–9 (Core)** — Real-time audio engine, EQ, spectrum, library, queue, covers, CRT effects
 - [x] **v1.3.6 Stages 1–5** — KYŌAME rebrand, ARISETSU 20 themes, full-page Settings, Home, reworked Focus Mode, optional custom titlebar, local 12D «My Wave», built-in enricher, reversible duplicate quarantine, UI animations
 - [x] **Lyrics & Korean Hangul** — LRCLIB + VocaDB/UtaiteDB/TouhouDB downloader, `library.db` v3 cache, karaoke viewer (`T`), `NeoDunggeunmo`
 - [ ] **Stage 6 — «On Air»** — Internet radio (Radio Browser API, custom URLs/M3U, ICY metadata)
-- [ ] **Stage 7 / SPEC Stage 10** — Remote providers (Navidrome / OpenSubsonic / Jellyfin)
+- [ ] **Stage 7 — Remote Providers** — Navidrome / OpenSubsonic / Jellyfin
 
 ---
 
 ## Documentation & Design References
 
 - [Russian README / Русская документация](README.ru.md)
-- [Architecture & Specification (`SPEC.md`)](SPEC.md) · [Roadmap (`PLAN.md`)](PLAN.md) · [Changelog (`evollog.md`)](evollog.md)
 - [ARISETSU Design System (`reference/ARISETSU-G.html`)](reference/ARISETSU-G.html)
 - [Font Sources & Licenses (`assets/fonts/SOURCES.md`)](assets/fonts/SOURCES.md)
-- [Contributor Guide (`AGENTS.md`)](AGENTS.md)
 
 <div align="center">
 <sub>Bundled fonts are licensed under MIT (Cozette) and SIL Open Font License 1.1 (DotGothic16, IBM Plex Mono, Silkscreen, NeoDunggeunmo).</sub>

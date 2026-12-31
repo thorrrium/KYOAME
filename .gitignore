@@ -4,6 +4,10 @@
 /PSLSVT-SND-Data/
 /PSLSVT-SND-Linux-*/
 /PSLSVT-SND-Linux-*.zip
+/AGENTS.md
+/PLAN.md
+/SPEC.md
+/evollog.md
 **/__pycache__/
 *.pyc
 *.tmp
