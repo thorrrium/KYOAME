@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    name: Clippy & Tests (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy (default)
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Clippy (portable)
+        run: cargo clippy --locked --all-targets --features portable -- -D warnings
+
+      - name: Test suite
+        run: cargo test --locked -- --test-threads=1

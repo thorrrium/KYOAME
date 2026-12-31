@@ -1,0 +1,16 @@
+name: Feature request / Предложить идею
+description: Suggest a new feature or improvement / Предложить новую функцию или улучшение
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Idea / Идея
+      description: Describe the feature and how it would help you use KYŌAME.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context / Детали
+      description: Screenshots, references, or examples from other players (optional).
