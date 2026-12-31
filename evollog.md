@@ -362,3 +362,7 @@ SHUF при включении и при запуске с сохранённы�
 - **Живые скриншоты и GIF (`docs/media/`):** сняты на изолированной демо-библиотеке (`KYOAME-Portable.exe` без личных файлов/путей, 6 синтезированных `.opus` с процедурными обложками и синхронным `.lrc` на EN/RU/JA/KO): `focus-live.gif` (`1.9 МБ`), `themes.gif` (`2.1 МБ`), `home.png`, `focus-lyrics.png`, `now-playing-light.png`, `settings-themes.png`.
 - **Двуязычная документация:** переработан `README.md` (английский, главная страница GitHub) и добавлен полный русский `README.ru.md` с логотипом, бейджами, галереей фото/GIF, ссылками на Releases, описанием возможностей, горячими клавишами, инструкцией сборки и дорожной картой.
 - **GitHub Actions и шаблоны:** добавлены `.github/workflows/ci.yml` (`clippy` default/portable + `cargo test`), `.github/workflows/release.yml` (автосборка и публикация desktop/portable EXE + `SHA256SUMS.txt` по тегу `v*`), двуязычные шаблоны Issues (`.github/ISSUE_TEMPLATE/`) и дополнен `.gitignore`. `src/audio/` и исходный код не изменялись.
+
+### `5dfa1c1` — 31 декабря 2026 — фикс GitHub Actions checkout для SHA-256 репозитория
+
+Первый запуск `CI #1` упал на `actions/checkout@v4` (`couldn't find remote ref <64-char-sha256>`), так как репозиторий использует формат объектов Git `sha256`. Заменили `actions/checkout@v4` на прямой `git init --object-format=sha256` + `git fetch --depth=1 origin <ref>` и добавили `GIT_DEFAULT_HASH: sha256` в `.github/workflows/ci.yml` и `.github/workflows/release.yml`; пересоздали тег `v1.3.6` для запуска авторелиза.
