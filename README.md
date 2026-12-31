@@ -9,7 +9,6 @@
 *A lightweight, native Rust desktop audio player designed in the **ARISETSU** visual system.*
 
 [![Release](https://img.shields.io/github/v/release/thorrrium/KYOAME?style=flat-square&color=3b82ff)](https://github.com/thorrrium/KYOAME/releases/latest)
-[![CI](https://img.shields.io/github/actions/workflow/status/thorrrium/KYOAME/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/thorrrium/KYOAME/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-1.95%2B-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-555?style=flat-square)](https://github.com/thorrrium/KYOAME/releases)
 [![Themes](https://img.shields.io/badge/ARISETSU-20%20Themes-9d8cff?style=flat-square)](#gallery)
