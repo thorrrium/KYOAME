@@ -192,10 +192,9 @@ cargo test --locked -- --test-threads=1
 
 ---
 
-## Документация и референсы
+## Документация и шрифты
 
 - [English README](README.md)
-- [Дизайн-система ARISETSU (`reference/ARISETSU-G.html`)](reference/ARISETSU-G.html)
 - [Источники и лицензии шрифтов (`assets/fonts/SOURCES.md`)](assets/fonts/SOURCES.md)
 
 <div align="center">

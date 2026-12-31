@@ -8,6 +8,7 @@
 /PLAN.md
 /SPEC.md
 /evollog.md
+/reference/
 **/__pycache__/
 *.pyc
 *.tmp
